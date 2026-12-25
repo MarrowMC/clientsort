@@ -538,6 +538,46 @@ pub enum TriggerClickEvent {
     }
 }
 
+/// Draws only the 13x13 trigger-button sprites (and disabled-op red strike line) inside
+/// `HOOK_HUD_PHASE` (`HUD_PHASE_CONTAINER_WIDGETS`), strictly beneath vanilla carried items
+/// and hover tooltips and visible even while F1 `hudHidden` is active.
+/// `hovered_tag`: `-1` none, `0..=3` container op ordinal, `4..=7` player op ordinal.
+pub fn render_trigger_button_sprites(
+    layout: ButtonLayout,
+    cfg: Config,
+    hovered_tag: i32,
+) needs { marrow.Ui } {
+    draw_group_sprites(layout.container.view_of(), cfg.dark_mode_buttons, hovered_tag, 0i32)
+    draw_group_sprites(layout.player.view_of(), cfg.dark_mode_buttons, hovered_tag, 4i32)
+}
+
+priv fn draw_group_sprites(
+    btns: [TriggerBtn],
+    dark_mode: bool,
+    hovered_tag: i32,
+    tag_base: i32,
+) needs { marrow.Ui } {
+    let i: u64 = 0u64
+    while i < btns.len() {
+        let b: TriggerBtn = trigger_btn_clone(btns[i])
+        i += 1u64
+        if !b.visible {
+            continue
+        }
+        let tag: i32 = tag_base + op_to_u32(b.op).to_i32()
+        let _ = draw_trigger_sprite(
+            b.op,
+            b.is_player_inv,
+            b.active,
+            hovered_tag == tag,
+            b.operation_allowed,
+            dark_mode,
+            b.x,
+            b.y,
+        )
+    }
+}
+
 /// Renders all visible trigger buttons in `layout`, registers HUD exclusion rects for `JEI`,
 /// and draws hover tooltips when `cfg.show_button_tooltips` is enabled.
 pub fn render_trigger_buttons(
@@ -545,16 +585,29 @@ pub fn render_trigger_buttons(
     cfg: Config,
     lbl: Labels,
 ) -> TriggerClickEvent needs { marrow.Ui } {
-    let ev: TriggerClickEvent = .None
-    let ev_c: TriggerClickEvent = render_button_group(layout.container.view_of(), "clientsort.btn.c", cfg, lbl, false)
-    if ev_c != .None {
-        ev = ev_c
-    }
-    let ev_p: TriggerClickEvent = render_button_group(layout.player.view_of(), "clientsort.btn.p", cfg, lbl, false)
-    if ev == .None && ev_p != .None {
-        ev = ev_p
-    }
+    let (ev, _hov): (TriggerClickEvent, i32) = render_trigger_buttons_ex(layout, cfg, lbl, true)
     ev
+}
+
+/// Emits semantic `UiRole.Button` nodes, `JEI` HUD exclusion rects, and optional hover tooltips,
+/// and draws sprites inline only when `draw_sprites` is `true` (set `false` on vanilla
+/// `AbstractContainerScreen` where `HUD_PHASE_CONTAINER_WIDGETS` draws the sprites underneath
+/// vanilla tooltips and carried items). Returns `(click_event, hovered_tag)`.
+pub fn render_trigger_buttons_ex(
+    layout: ButtonLayout,
+    cfg: Config,
+    lbl: Labels,
+    draw_sprites: bool,
+) -> (TriggerClickEvent, i32) needs { marrow.Ui } {
+    let ev: TriggerClickEvent = .None
+    let hov: i32 = -1i32
+    let (ev_c, hc): (TriggerClickEvent, i32) = render_button_group_ex(layout.container.view_of(), "clientsort.btn.c", cfg, lbl, false, draw_sprites, 0i32)
+    if ev_c != .None { ev = ev_c }
+    if hc >= 0i32 { hov = hc }
+    let (ev_p, hp): (TriggerClickEvent, i32) = render_button_group_ex(layout.player.view_of(), "clientsort.btn.p", cfg, lbl, false, draw_sprites, 4i32)
+    if ev == .None && ev_p != .None { ev = ev_p }
+    if hov < 0i32 && hp >= 0i32 { hov = hp }
+    (ev, hov)
 }
 
 priv fn render_button_group(
@@ -564,7 +617,21 @@ priv fn render_button_group(
     lbl: Labels,
     in_editor: bool,
 ) -> TriggerClickEvent needs { marrow.Ui } {
+    let (ev, _h): (TriggerClickEvent, i32) = render_button_group_ex(btns, prefix, cfg, lbl, in_editor, true, 0i32)
+    ev
+}
+
+priv fn render_button_group_ex(
+    btns: [TriggerBtn],
+    prefix: str,
+    cfg: Config,
+    lbl: Labels,
+    in_editor: bool,
+    draw_sprites: bool,
+    tag_base: i32,
+) -> (TriggerClickEvent, i32) needs { marrow.Ui } {
     let out: TriggerClickEvent = .None
+    let hov_tag: i32 = -1i32
     let has_vis: bool = false
     let min_x: i32 = 2147483647i32
     let min_y: i32 = 2147483647i32
@@ -589,16 +656,21 @@ priv fn render_button_group(
         let name: str = label_for_op(lbl, b.op)
         let inter: marrow.Interaction = marrow.Ui.sense_ex(id, .Button, name, 0.0f32, b.active, true, r)
         // Clicks are intercepted cleanly in HOOK_SCREEN_MOUSE (keeps MouseHandler.activeButton intact).
-        let _ = draw_trigger_sprite(
-            b.op,
-            b.is_player_inv,
-            b.active,
-            inter.hovered,
-            b.operation_allowed,
-            cfg.dark_mode_buttons,
-            b.x,
-            b.y,
-        )
+        if inter.hovered {
+            hov_tag = tag_base + op_to_u32(b.op).to_i32()
+        }
+        if draw_sprites {
+            let _ = draw_trigger_sprite(
+                b.op,
+                b.is_player_inv,
+                b.active,
+                inter.hovered,
+                b.operation_allowed,
+                cfg.dark_mode_buttons,
+                b.x,
+                b.y,
+            )
+        }
         if !in_editor {
             if inter.right_clicked {
                 out = .OpenEditor { is_player_inv: b.is_player_inv }
@@ -626,7 +698,7 @@ priv fn render_button_group(
             true,
         )
     }
-    out
+    (out, hov_tag)
 }
 
 // ---------------------------------------------------------------------------

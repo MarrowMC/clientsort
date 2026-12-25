@@ -1,20 +1,22 @@
 namespace clientsort
 
-// Live container-screen bridge backed by Marrow Pillar A (`snap-37aa786a`,
-// `Ui.menu_screen_info`, `Ui.menu_slot_meta`, `Ui.menu_title`,
-// `Ui.menu_title_key`, `HOOK_SCREEN_MOUSE`, and `MenuWrite.menu_click`).
+// Live container-screen bridge backed by Marrow SDK 0.3.7:
+// - `Ui.menu_screen_info`, `Ui.menu_slot_meta`, `Ui.menu_slot_meta_ex`,
+//   `Ui.menu_slot_may_place`, `Ui.menu_screen_text`, `Ui.menu_item_creative_order`
+// - `Ui.menu_item_details`, `Ui.menu_item_text`, `Ui.menu_item_meta`,
+//   `Ui.item_tooltip_lines` (formatted tooltip lines for equal-item tie-breaking)
+// - `MenuWrite.menu_click`, `MenuWrite.menu_creative_apply`, `Ui.play_client_sound`
 //
-// Zero hardcoded vanilla slot pixel tables. All remaining missing host
-// primitives (creative search-tab order `GAP-CS-2`, formatted tooltip lines &
-// `DYED_COLOR` `GAP-CS-3`, exact `slot.container` group / `menu_slot_may_place`
-// / `screen_class` / `HorseInventoryMenu` identity `GAP-CS-1`, server-side
-// `AbstractContainerMenu` mutation `GAP-CS-4`, client `Ui.play_sound`
-// `GAP-CS-5`, per-frame `MMA1` drain `GAP-CS-6`, native `TBL_KEYBIND` &
-// `HOOK_SCREEN_KEY` `GAP-CS-7`, and widget-stratum rendering `GAP-CS-8`)
-// fail closed rather than guessing or faking data.
+// Zero hardcoded vanilla slot pixel tables.
 
-/// Maximum bytes stored in `LiveMenuBuf.text_arena` for one snapshot's hover names.
-pub const LIVE_TEXT_ARENA_CAP: u64 = 65_536u64
+/// Maximum bytes stored in `LiveMenuBuf.text_arena` for one snapshot's hover names and tooltip lines.
+pub const LIVE_TEXT_ARENA_CAP: u64 = 131_072u64
+/// Maximum tooltip UTF-8 bytes copied per slot into `LiveMenuBuf.text_arena`.
+pub const LIVE_SLOT_TIP_CAP: u64 = 2048u64
+/// Reusable scratch size for `Ui.item_tooltip_lines` queries.
+pub const LIVE_TIP_BUF_BYTES: u64 = 4096u64
+/// Sentinel returned by `Ui.menu_item_meta` when a stack's component patch fails validation.
+pub const META_ID_INVALID_SENTINEL: u32 = 0xFFFF_FFFFu32
 
 /// Reusable heap buffers for capturing the currently open container screen snapshot.
 pub struct LiveMenuBuf {
@@ -22,16 +24,30 @@ pub struct LiveMenuBuf {
     pub raw_stacks: Vec<marrow.StackHandle>
     /// Raw `MenuSlotMeta` mirror from `Ui.menu_slot_meta`.
     pub raw_meta: Vec<marrow.MenuSlotMeta>
+    /// Extended `MenuSlotMetaEx` mirror from `Ui.menu_slot_meta_ex`.
+    pub raw_meta_ex: Vec<marrow.MenuSlotMetaEx>
+    /// Creative search-tab display order indices from `Ui.menu_item_creative_order`.
+    pub raw_creative: Vec<u32>
+    /// Reusable buffer for `Ui.item_tooltip_lines`.
+    pub tip_buf: Vec<u8>
+    /// Reusable buffer for `Ui.menu_screen_text`.
+    pub text_tmp: Vec<u8>
     /// Converted `SlotSnapshot` array (`0..slot_count` valid).
     pub slots: Vec<SlotSnapshot>
     /// Number of valid entries in `slots`.
     pub slot_count: u64
-    /// Flat UTF-8 arena holding hover names (and future tooltip lines from `GAP-CS-3`).
+    /// `true` when `raw_meta_ex` was populated for the current snapshot.
+    pub has_meta_ex: bool
+    /// Flat UTF-8 arena holding hover names and `\n`-separated tooltip lines.
     pub text_arena: Vec<u8>
     /// Converted `ScreenSnapshot`.
     pub screen: ScreenSnapshot
-    /// Resolved `ScreenIdentity` (class/title).
+    /// Resolved `ScreenIdentity` (screen/container class and titles).
     pub ident: ScreenIdentity
+    /// `menu.getClass().getName()` from `MENU_SCREEN_TEXT_MENU_CLASS`.
+    pub menu_class: str
+    /// Superclass chain of `ident.container_class` (from `MENU_SCREEN_TEXT_CONTAINER_SUPERS`).
+    pub container_ancestors: Vec<str>
     /// Last computed `ButtonLayout` for the open screen.
     pub layout: ButtonLayout
 }
@@ -41,11 +57,18 @@ pub fn live_menu_buf_new() -> LiveMenuBuf {
     LiveMenuBuf {
         raw_stacks: Vec.filled<marrow.StackHandle>(MAX_SLOTS, marrow.stack_handle_empty())
         raw_meta: Vec.filled<marrow.MenuSlotMeta>(MAX_SLOTS, marrow.menu_slot_meta_empty())
+        raw_meta_ex: Vec.filled<marrow.MenuSlotMetaEx>(MAX_SLOTS, marrow.menu_slot_meta_ex_empty())
+        raw_creative: Vec.filled<u32>(MAX_SLOTS, marrow.CREATIVE_ORDER_ABSENT)
+        tip_buf: Vec.filled<u8>(LIVE_TIP_BUF_BYTES, 0u8)
+        text_tmp: Vec.filled<u8>(marrow.MENU_TEXT_MAX_BYTES, 0u8)
         slots: Vec.filled<SlotSnapshot>(MAX_SLOTS, slot_snapshot_empty())
         slot_count: 0u64
-        text_arena: Vec.with_capacity<u8>(4096u64)
+        has_meta_ex: false
+        text_arena: Vec.with_capacity<u8>(8192u64)
         screen: screen_snapshot_empty()
         ident: ScreenIdentity { screen_class: "", container_class: "", container_title: "", player_title: "Inventory" }
+        menu_class: ""
+        container_ancestors: Vec.new<str>()
         layout: button_layout_new()
     }
 }
@@ -56,20 +79,28 @@ pub fn live_menu_buf_placeholder() -> LiveMenuBuf {
     LiveMenuBuf {
         raw_stacks: Vec.new<marrow.StackHandle>()
         raw_meta: Vec.new<marrow.MenuSlotMeta>()
+        raw_meta_ex: Vec.new<marrow.MenuSlotMetaEx>()
+        raw_creative: Vec.new<u32>()
+        tip_buf: Vec.new<u8>()
+        text_tmp: Vec.new<u8>()
         slots: Vec.new<SlotSnapshot>()
         slot_count: 0u64
+        has_meta_ex: false
         text_arena: Vec.new<u8>()
         screen: screen_snapshot_empty()
         ident: ScreenIdentity { screen_class: "", container_class: "", container_title: "", player_title: "" }
+        menu_class: ""
+        container_ancestors: Vec.new<str>()
         layout: button_layout_new()
     }
 }
 
 /// Captures the live open container screen into `buf`.
 ///
-/// When `with_item_text` is `true`, also queries `Ui.menu_item_details`,
-/// `Ui.menu_item_text(..., ITEM_TEXT_DISPLAY_NAME, 0)`, and `Data.tag_has`
-/// (only needed when executing an operation, keeping per-frame button rendering fast).
+/// When `with_item_text` is `true`, also queries `Ui.menu_item_creative_order`,
+/// `Ui.menu_item_details`, `Ui.menu_item_text`, `Ui.menu_item_meta`,
+/// `Ui.item_tooltip_lines`, and `Data.tag_has` (only needed when executing an
+/// operation, keeping per-frame button rendering fast).
 pub fn capture_live_menu(
     mut buf: LiveMenuBuf,
     cfg: Config,
@@ -79,16 +110,19 @@ pub fn capture_live_menu(
 ) -> bool needs { marrow.Ui, marrow.WorldRead, marrow.Data } {
     let .Some(mi) = marrow.Ui.menu_info() else {
         buf.slot_count = 0u64
+        buf.has_meta_ex = false
         buf.screen = screen_snapshot_empty()
         return false
     }
     let .Some(msi) = marrow.Ui.menu_screen_info() else {
         buf.slot_count = 0u64
+        buf.has_meta_ex = false
         buf.screen = screen_snapshot_empty()
         return false
     }
     if msi.screen_gen == 0u64 {
         buf.slot_count = 0u64
+        buf.has_meta_ex = false
         buf.screen = screen_snapshot_empty()
         return false
     }
@@ -103,7 +137,10 @@ pub fn capture_live_menu(
     let is_creative_inv: bool = (msi.flags & marrow.MENU_SCREEN_FLAG_CREATIVE_INV_TAB) != 0u32
     let is_marrow: bool = (msi.flags & marrow.MENU_SCREEN_FLAG_MARROW_SCREEN) != 0u32
     let disable_tweaks: bool = (msi.flags & marrow.MENU_SCREEN_FLAG_DISABLE_TWEAKS) != 0u32
-    let is_inv_screen: bool = !is_marrow && !is_creative && mi.menu_type_hash == 0u64 && mi.container_id == 0i32
+    let is_inv_screen: bool = !is_marrow && !is_creative && (
+        (msi.flags & marrow.MENU_SCREEN_FLAG_INVENTORY_SCREEN) != 0u32
+        || (mi.menu_type_hash == 0u64 && mi.container_id == 0i32)
+    )
 
     let is_spectator: bool = false
     let is_player_creative: bool = false
@@ -140,42 +177,73 @@ pub fn capture_live_menu(
         has_carried
     }
 
-    // Title & title key (Pillar A).
+    // Exact screen, menu, container class, superclass chain, and localized titles.
     let title: str = read_menu_title()
     let title_key: str = read_menu_title_key()
-    let container_cls: str = if is_inv_screen || is_creative {
-        ""
-    } else if is_marrow {
-        "marrow.screen.${marrow.Ui.gui_screen_id()}"
-    } else if title_key == "container.enderchest" {
-        CLS_ENDER_CHEST.clone()
+    buf.container_ancestors.clear()
+
+    let menu_cls: str = ""
+    let screen_cls: str = ""
+    let container_cls: str = ""
+    let player_title: str = "Inventory".clone()
+
+    if is_marrow {
+        screen_cls = "com.marrow.mc264.MarrowScreen".clone()
+        container_cls = "marrow.screen.${marrow.Ui.gui_screen_id()}"
+        menu_cls = container_cls.clone()
     } else {
-        vanilla_menu_class_for_type_hash(mi.menu_type_hash) ?? ""
+        let pt: str = read_screen_text(marrow.MENU_SCREEN_TEXT_PLAYER_INV_TITLE, mut buf.text_tmp.view_of_mut())
+        if !pt.is_empty() {
+            player_title = move pt
+        }
+        let mc_txt: str = read_screen_text(marrow.MENU_SCREEN_TEXT_MENU_CLASS, mut buf.text_tmp.view_of_mut())
+        menu_cls = if !mc_txt.is_empty() {
+            move mc_txt
+        } else {
+            vanilla_menu_class_for_type_hash(mi.menu_type_hash) ?? ""
+        }
+        let sc_txt: str = read_screen_text(marrow.MENU_SCREEN_TEXT_SCREEN_CLASS, mut buf.text_tmp.view_of_mut())
+        screen_cls = if !sc_txt.is_empty() {
+            move sc_txt
+        } else if is_inv_screen {
+            "net.minecraft.client.gui.screens.inventory.InventoryScreen".clone()
+        } else if is_creative {
+            "net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen".clone()
+        } else {
+            menu_cls.clone()
+        }
+        if is_inv_screen || is_creative {
+            container_cls = ""
+        } else if title_key == "container.enderchest" {
+            container_cls = CLS_ENDER_CHEST.clone()
+        } else {
+            let cc_txt: str = read_screen_text(marrow.MENU_SCREEN_TEXT_CONTAINER_CLASS, mut buf.text_tmp.view_of_mut())
+            container_cls = if !cc_txt.is_empty() { move cc_txt } else { menu_cls.clone() }
+            let sup_txt: str = read_screen_text(marrow.MENU_SCREEN_TEXT_CONTAINER_SUPERS, mut buf.text_tmp.view_of_mut())
+            split_lines_into(sup_txt, mut buf.container_ancestors, 32u64)
+        }
     }
-    let is_shulker_menu: bool = container_cls == CLS_SHULKER_BOX_MENU
-    let screen_cls: str = if is_inv_screen {
-        "net.minecraft.client.gui.screens.inventory.InventoryScreen".clone()
-    } else if is_creative {
-        "net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen".clone()
-    } else if is_marrow {
-        "com.marrow.mc264.MarrowScreen".clone()
-    } else {
-        container_cls.clone()
-    }
+
+    let is_shulker_menu: bool = menu_cls == CLS_SHULKER_BOX_MENU || container_cls == CLS_SHULKER_BOX_MENU
+    buf.menu_class = move menu_cls
     buf.ident = ScreenIdentity {
         screen_class: move screen_cls
         container_class: move container_cls
         container_title: move title
-        player_title: "Inventory".clone()
+        player_title: move player_title
     }
 
-    // Resolve active policies for SLOT_F_POLICY_IGNORED marking.
     let no_anc: [str; 0] = []
     let p_pol: Option<u64> = resolve_class_policy(cfg.class_policies.view_of(), CLS_PLAYER_INVENTORY, no_anc, buf.ident.player_title)
     let c_pol: Option<u64> = if buf.ident.container_class.is_empty() {
         .None
     } else {
-        resolve_class_policy(cfg.class_policies.view_of(), buf.ident.container_class, no_anc, buf.ident.container_title)
+        resolve_class_policy(
+            cfg.class_policies.view_of(),
+            buf.ident.container_class,
+            buf.container_ancestors.view_of(),
+            buf.ident.container_title,
+        )
     }
 
     let ns: u64 = marrow.Ui.menu_slots(mut buf.raw_stacks.view_of_mut()).to_u64()
@@ -184,6 +252,21 @@ pub fn capture_live_menu(
     if n > MAX_SLOTS { n = MAX_SLOTS }
     buf.slot_count = n
     buf.text_arena.clear()
+
+    let nex: u64 = if !is_marrow && n > 0u64 {
+        marrow.Ui.menu_slot_meta_ex(mut buf.raw_meta_ex.view_of_mut()).to_u64()
+    } else {
+        0u64
+    }
+    let has_ex: bool = !is_marrow && n > 0u64 && nex >= n
+    buf.has_meta_ex = has_ex
+
+    let ncr: u64 = if with_item_text && !is_marrow && n > 0u64 {
+        marrow.Ui.menu_item_creative_order(mut buf.raw_creative.view_of_mut()).to_u64()
+    } else {
+        0u64
+    }
+    let has_cr: bool = with_item_text && !is_marrow && n > 0u64 && ncr >= n
 
     let shulker_tag: u64 = std.hash.xxh64("minecraft:shulker_boxes", 0u64)
     let bundle_tag: u64 = std.hash.xxh64("minecraft:bundles", 0u64)
@@ -204,32 +287,77 @@ pub fn capture_live_menu(
         let is_cpick: bool = (mm.flags & marrow.MENU_SLOT_FLAG_CREATIVE_PICKER) != 0u32
         let is_bundle: bool = (mm.flags & marrow.MENU_SLOT_FLAG_IS_BUNDLE) != 0u32
 
-        let grp: u16 = if is_p {
-            1u16
-        } else if is_dest || is_cpick {
-            0u16
-        } else if mm.section == SECTION_CONTAINER {
-            2u16
-        } else if mm.section == SECTION_INPUT {
-            3u16
-        } else if mm.section == SECTION_SECOND_INPUT {
-            4u16
-        } else if mm.section == SECTION_FUEL {
-            5u16
-        } else if mm.section == SECTION_RESULT {
-            6u16
-        } else {
-            7u16
-        }
+        let grp: u16 = 0u16
+        let target_idx: u16 = i.to_u16()
+        let cslot: u16 = mm.container_slot
+        let slot_cap: u32 = if mm.max_stack > 64u16 { mm.max_stack.to_u32() } else { 64u32 }
+        let may_place_gen: bool = false
+        let is_single: bool = false
+        let is_wrapped: bool = false
+        let is_dyeable: bool = false
+        let has_dye: bool = false
+        let dye_rgb: u32 = 0u32
 
-        // Fail-closed generic placement check until GAP-CS-1 adds exact MAY_PLACE_GENERIC
-        // and Ui.menu_slot_may_place(dst, src): allow player main/hotbar/offhand and
-        // unrestricted SECTION_CONTAINER slots (plus crafting/furnace SECTION_INPUT).
-        let may_place_gen: bool = is_active && !is_fake && !is_res && !is_ni && !is_dest && !is_cpick && (
-            (is_p && (mm.container_slot < 36u16 || mm.container_slot == 40u16))
-            || (!is_p && mm.section == SECTION_CONTAINER)
-            || (!is_p && mm.section == SECTION_INPUT && (buf.ident.container_class == CLS_CRAFTING_MENU || buf.ident.container_class == CLS_FURNACE_MENU || buf.ident.container_class == CLS_BLAST_FURNACE_MENU || buf.ident.container_class == CLS_SMOKER_MENU))
-        )
+        if has_ex {
+            let ex: marrow.MenuSlotMetaEx = buf.raw_meta_ex[i]
+            // Normalize so `1` is always player inventory and `2+` are distinct non-player `Container` instances.
+            grp = if is_p {
+                1u16
+            } else if is_dest || is_cpick || ex.container_group == 0u16 {
+                0u16
+            } else if ex.container_group < 0xFFFFu16 {
+                ex.container_group + 1u16
+            } else {
+                ex.container_group
+            }
+            if ex.target_menu_index != marrow.MENU_SLOT_INDEX_NONE {
+                target_idx = ex.target_menu_index
+            }
+            if ex.container_slot != marrow.MENU_SLOT_INDEX_NONE {
+                cslot = ex.container_slot
+            }
+            if ex.slot_cap > 0u16 {
+                slot_cap = ex.slot_cap.to_u32()
+            }
+            is_single = (ex.flags_ex & marrow.MENU_SLOT_EX_SINGLE_ITEM) != 0u16
+            is_wrapped = (ex.flags_ex & marrow.MENU_SLOT_EX_WRAPPED) != 0u16
+            is_dyeable = (ex.flags_ex & marrow.MENU_SLOT_EX_DYEABLE) != 0u16
+            has_dye = (ex.flags_ex & marrow.MENU_SLOT_EX_HAS_DYE) != 0u16
+            dye_rgb = ex.dye_rgb & 0x00FF_FFFFu32
+            // Matches upstream `SingleUseOperator`: check `slot.mayPlace(LIGHT)` directly rather than
+            // `SlotWidget.isActive()` (on `CreativeModeInventoryScreen`, `SlotWrapper.index` differs
+            // from its `ItemPickerMenu.slots` position so `MENU_SLOT_FLAG_ACTIVE` can be unset).
+            may_place_gen = !is_fake && !is_res && !is_ni && !is_dest && !is_cpick
+                && (ex.flags_ex & marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC) != 0u16
+        } else {
+            grp = if is_p {
+                1u16
+            } else if is_dest || is_cpick {
+                0u16
+            } else if mm.section == SECTION_CONTAINER {
+                2u16
+            } else if mm.section == SECTION_INPUT {
+                3u16
+            } else if mm.section == SECTION_SECOND_INPUT {
+                4u16
+            } else if mm.section == SECTION_FUEL {
+                5u16
+            } else if mm.section == SECTION_RESULT {
+                6u16
+            } else {
+                7u16
+            }
+            may_place_gen = is_active && !is_fake && !is_res && !is_ni && !is_dest && !is_cpick && (
+                (is_p && (cslot < 36u16 || cslot == 40u16))
+                || (!is_p && mm.section == SECTION_CONTAINER)
+                || (!is_p && mm.section == SECTION_INPUT && (
+                    buf.menu_class == CLS_CRAFTING_MENU
+                    || buf.menu_class == CLS_FURNACE_MENU
+                    || buf.menu_class == CLS_BLAST_FURNACE_MENU
+                    || buf.menu_class == CLS_SMOKER_MENU
+                ))
+            )
+        }
 
         let fl: u32 = 0u32
         if is_p { fl = fl | SLOT_F_PLAYER_INV }
@@ -243,19 +371,15 @@ pub fn capture_live_menu(
         if is_dest { fl = fl | SLOT_F_DESTROY_ITEM }
         if is_cpick { fl = fl | SLOT_F_CREATIVE_PICKER }
         if is_bundle { fl = fl | SLOT_F_IS_BUNDLE }
+        if is_single { fl = fl | SLOT_F_SINGLE_ITEM }
+        if is_wrapped { fl = fl | SLOT_F_WRAPPED }
         if !is_p && is_shulker_menu && mm.section == SECTION_CONTAINER {
             fl = fl | SLOT_F_SHULKER_SLOT
         }
 
         if is_p {
             if p_pol is .Some(pi) {
-                if class_policy_ignores_slot(cfg.class_policies[pi], mm.container_slot.to_i32()) {
-                    fl = fl | SLOT_F_POLICY_IGNORED
-                }
-            }
-        } else if grp == 2u16 {
-            if c_pol is .Some(ci) {
-                if class_policy_ignores_slot(cfg.class_policies[ci], mm.container_slot.to_i32()) {
+                if class_policy_ignores_slot(cfg.class_policies[pi], cslot.to_i32()) {
                     fl = fl | SLOT_F_POLICY_IGNORED
                 }
             }
@@ -263,16 +387,16 @@ pub fn capture_live_menu(
 
         let s: SlotSnapshot = slot_snapshot_empty()
         s.menu_index = i.to_u16()
-        s.target_menu_index = i.to_u16()
-        s.container_slot = mm.container_slot
+        s.target_menu_index = target_idx
+        s.container_slot = cslot
         s.container_group = grp
         s.x = mm.x
         s.y = mm.y
         s.w = mm.w
         s.h = mm.h
         s.section = mm.section
-        s.slot_cap = if mm.max_stack > 64u16 { mm.max_stack.to_u32() } else { 64u32 }
-        s.max_stack = if mm.max_stack > 0u16 { mm.max_stack.to_u32() } else { 64u32 }
+        s.slot_cap = slot_cap
+        s.max_stack = if mm.max_stack > 0u16 { mm.max_stack.to_u32() } else { slot_cap }
 
         let empty: bool = marrow.stack_handle_is_empty(st)
         if !empty {
@@ -282,15 +406,23 @@ pub fn capture_live_menu(
             s.eq_id = if mm.eq_id != 0u64 { mm.eq_id } else { ih }
             s.count = cnt
             s.stack_max_stack = if mm.stack_max_stack > 0u16 { mm.stack_max_stack.to_u32() } else { s.max_stack }
-            if mm.max_stack > 0u16 && mm.max_stack < mm.stack_max_stack {
+            if !has_ex && mm.max_stack > 0u16 && mm.max_stack < mm.stack_max_stack {
                 s.slot_cap = mm.max_stack.to_u32()
             }
             s.damage = (st.aux_val & 0xFFFF_FFFFu64).to_u32()
             s.raw_id = raw_id_lookup(raw_ids, ih)
-            // Creative search-tab order awaits GAP-CS-2 (left ORDER_ABSENT, never faked).
-            s.creative_pos = ORDER_ABSENT
+            s.creative_pos = if has_cr && buf.raw_creative[i] < marrow.CREATIVE_ORDER_ABSENT {
+                buf.raw_creative[i].to_i32()
+            } else {
+                ORDER_ABSENT
+            }
             s.start_rank = override_rank(overrides.start_hashes.view_of(), ih)
             s.end_rank = override_rank(overrides.end_hashes.view_of(), ih)
+            if is_dyeable { fl = fl | SLOT_F_DYEABLE }
+            if has_dye {
+                fl = fl | SLOT_F_HAS_DYE
+                s.dye_rgb = dye_rgb
+            }
 
             if with_item_text {
                 let rk: resource.ResourceKey = resource.key_from_bits(ih)
@@ -324,6 +456,18 @@ pub fn capture_live_menu(
                             bi += 1u64
                         }
                     }
+                    let mid: u32 = marrow.Ui.menu_item_meta(i.to_u32())
+                    if mid != META_ID_INVALID_SENTINEL {
+                        s.meta_id = mid
+                        let (toff, tlen): (u32, u16) = append_slot_tooltip_lines(
+                            ih,
+                            mid,
+                            mut buf.tip_buf.view_of_mut(),
+                            mut buf.text_arena,
+                        )
+                        s.tip_off = toff
+                        s.tip_len = tlen
+                    }
                 }
             }
         }
@@ -331,21 +475,130 @@ pub fn capture_live_menu(
         buf.slots[i] = s
         i += 1u64
     }
+
+    // Mark `SLOT_F_POLICY_IGNORED` on the primary non-player container group.
+    if c_pol is .Some(ci) {
+        let gids: [u16; 64] = [0u16; 64]
+        let gsc: [u16; 64] = [0u16; 64]
+        let pri: u16 = find_primary_container_group(buf.slots.view_of()[0u64..n], mut gids, mut gsc)
+        if pri != 0u16 {
+            let k: u64 = 0u64
+            while k < n {
+                let sk: SlotSnapshot = buf.slots[k]
+                if (sk.flags & SLOT_F_PLAYER_INV) == 0u32 && sk.container_group == pri {
+                    if class_policy_ignores_slot(cfg.class_policies[ci], sk.container_slot.to_i32()) {
+                        sk.flags = sk.flags | SLOT_F_POLICY_IGNORED
+                        buf.slots[k] = sk
+                    }
+                }
+                k += 1u64
+            }
+        }
+    }
     true
 }
 
+/// Populates `scratch.may_place_deny` with exact `Ui.menu_slot_may_place(dst, src)` rejections
+/// for the operable scopes of `op` (deduplicated per `src.eq_id` against each `dst`).
+pub fn populate_may_place_deny(
+    buf: LiveMenuBuf,
+    origin_slot: u16,
+    other_slot: i32,
+    op: Operation,
+    cfg: Config,
+    mut scratch: EngineScratch,
+) needs { marrow.Ui } {
+    scratch_clear_may_place_deny(mut scratch)
+    if !buf.has_meta_ex || (buf.screen.flags & SCREEN_F_MARROW_SCREEN) != 0u32 {
+        return
+    }
+    let slice: [SlotSnapshot] = buf.slots.view_of()[0u64..buf.slot_count]
+    let src_n: u64 = collect_operable_slots(
+        buf.screen,
+        slice,
+        origin_slot.to_u64(),
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.origin.view_of_mut(),
+    )
+    if src_n == 0u64 {
+        return
+    }
+    let is_dir: bool = op_is_directional(op)
+    let dst_n: u64 = if is_dir {
+        if other_slot < 0i32 {
+            return
+        }
+        collect_operable_slots(
+            buf.screen,
+            slice,
+            other_slot.to_u64(),
+            cfg.hotbar_scope,
+            cfg.extra_slot_scope,
+            mut scratch.group_cur.view_of_mut(),
+            mut scratch.other.view_of_mut(),
+        )
+    } else {
+        src_n
+    }
+    if dst_n == 0u64 {
+        return
+    }
+    let si: u64 = 0u64
+    while si < src_n {
+        let s: SlotSnapshot = scratch.origin[si]
+        if !slot_is_empty(s) {
+            let di: u64 = 0u64
+            while di < dst_n {
+                let d: SlotSnapshot = if is_dir { scratch.other[di] } else { scratch.origin[di] }
+                if d.menu_index != s.menu_index {
+                    if !marrow.Ui.menu_slot_may_place(d.menu_index.to_u32(), s.menu_index.to_u32()) {
+                        scratch_deny_may_place(mut scratch, d.menu_index, s.menu_index)
+                    }
+                }
+                di += 1u64
+            }
+        }
+        si += 1u64
+    }
+}
+
 /// Checks if `op` is allowed by the active client `ClassPolicy` for `origin_is_player`.
-pub fn live_policy_allows_op(cfg: Config, ident: ScreenIdentity, origin_is_player: bool, op: Operation) -> bool {
+pub fn live_policy_allows_op(
+    cfg: Config,
+    ident: ScreenIdentity,
+    container_ancestors: [str],
+    origin_is_player: bool,
+    op: Operation,
+) -> bool {
     let no_anc: [str; 0] = []
     let cls: str = if origin_is_player { CLS_PLAYER_INVENTORY } else { ident.container_class }
     let title: str = if origin_is_player { ident.player_title } else { ident.container_title }
     if cls.is_empty() {
         return false
     }
-    if resolve_class_policy(cfg.class_policies.view_of(), cls, no_anc, title) is .Some(pi) {
+    let hit: Option<u64> = if origin_is_player {
+        resolve_class_policy(cfg.class_policies.view_of(), cls, no_anc, title)
+    } else {
+        resolve_class_policy(cfg.class_policies.view_of(), cls, container_ancestors, title)
+    }
+    if hit is .Some(pi) {
         return policy_allows_op(class_policy_for_op(cfg.class_policies[pi], op))
     }
     true
+}
+
+/// Resolves the opposite-side reference slot index for a directional `op`, or `-1` when absent.
+pub fn live_other_ref_slot(buf: LiveMenuBuf, origin_is_player: bool, op: Operation) -> i32 {
+    if !op_is_directional(op) {
+        return -1i32
+    }
+    if origin_is_player {
+        layout_ref_slot(buf.layout.container.view_of(), op)
+    } else {
+        layout_ref_slot(buf.layout.player.view_of(), op)
+    }
 }
 
 /// Finds the first visible `TriggerBtn` containing `(mx, my)` across container and player groups.
@@ -367,7 +620,8 @@ pub fn hit_test_layout(layout: ButtonLayout, mx: i32, my: i32, include_hidden: b
     .None
 }
 
-/// Plans and enqueues a client-side operation from `buf` into `queue` (or the 2-slot `pending_ops` queue).
+/// Plans and enqueues a client-side survival operation from `buf` into `queue`
+/// (or the  bounded 2-slot `pending_ops` queue while another op is draining).
 /// Returns `true` when executed or enqueued.
 pub fn live_trigger_operation(
     buf: LiveMenuBuf,
@@ -390,18 +644,10 @@ pub fn live_trigger_operation(
         return false
     }
     let origin_is_player: bool = (buf.slots[oi].flags & SLOT_F_PLAYER_INV) != 0u32
-    if !live_policy_allows_op(cfg, buf.ident, origin_is_player, op) {
+    if !live_policy_allows_op(cfg, buf.ident, buf.container_ancestors.view_of(), origin_is_player, op) {
         return false
     }
-    let other_i: i32 = if op_is_directional(op) {
-        if origin_is_player {
-            layout_ref_slot(buf.layout.container.view_of(), op)
-        } else {
-            layout_ref_slot(buf.layout.player.view_of(), op)
-        }
-    } else {
-        -1i32
-    }
+    let other_i: i32 = live_other_ref_slot(buf, origin_is_player, op)
     if op_is_directional(op) && other_i < 0i32 {
         return false
     }
@@ -437,6 +683,162 @@ pub fn live_trigger_operation(
         scratch.plan_clicks.view_of(),
         res.click_count,
     )
+}
+
+/// Plans and atomically applies a creative-mode inventory sort via `MenuWrite.menu_creative_apply`.
+pub fn live_trigger_creative_sort(
+    buf: LiveMenuBuf,
+    origin_slot: u16,
+    sort_order: SortOrder,
+    cfg: Config,
+    mut scratch: EngineScratch,
+    mut sound: SoundTracker,
+    sound_hash: u64,
+    t_ms: u64,
+) -> bool needs { marrow.MenuWrite, marrow.Ui } {
+    if (buf.screen.flags & (SCREEN_F_SPECTATOR | SCREEN_F_DISABLE_TWEAKS)) != 0u32 || sort_order == .None {
+        return false
+    }
+    let oi: u64 = origin_slot.to_u64()
+    if oi >= buf.slot_count {
+        return false
+    }
+    let origin_is_player: bool = (buf.slots[oi].flags & SLOT_F_PLAYER_INV) != 0u32
+    if !origin_is_player || !live_policy_allows_op(cfg, buf.ident, buf.container_ancestors.view_of(), true, .Sort) {
+        return false
+    }
+    let slice: [SlotSnapshot] = buf.slots.view_of()[0u64..buf.slot_count]
+    let n: u64 = plan_creative_sort(buf.screen, slice, oi, sort_order, cfg, buf.text_arena.view_of(), mut scratch)
+    if n == 0u64 {
+        return true
+    }
+    if n > marrow.CREATIVE_SLOT_OP_MAX {
+        return false
+    }
+    let ops: [marrow.CreativeSlotOp; 64] = [marrow.CreativeSlotOp { src_inv_slot: 0u16, dst_inv_slot: 0u16, count: 0u16 }; 64]
+    let i: u64 = 0u64
+    while i < n {
+        let a: CreativeSetAction = scratch.plan_creative[i]
+        let cnt: u16 = if a.count > 99u32 { 99u16 } else { a.count.to_u16() }
+        ops[i] = marrow.CreativeSlotOp {
+            src_inv_slot: a.src_menu_slot
+            dst_inv_slot: a.dst_menu_slot
+            count: cnt
+        }
+        i += 1u64
+    }
+    let ok: bool = marrow.MenuWrite.menu_creative_apply(ops[0u64..n])
+    if ok && should_play_sort_sounds(cfg) {
+        sound_reset_for_count(mut sound, cfg, 1i32)
+        if sound_next_cue(mut sound, cfg, sound_hash, t_ms) is .Some(cue) {
+            let _ = emit_sound_cue(cue)
+        }
+    }
+    ok
+}
+
+/// Emits one non-attenuated client-side UI `SoundCue` via `marrow.Ui.play_client_sound`.
+pub fn emit_sound_cue(cue: SoundCue) -> bool needs { marrow.Ui } {
+    if cue.sound_hash == 0u64 || cue.volume <= 0.0f32 {
+        return false
+    }
+    if !std.f32.is_finite(cue.volume) || !std.f32.is_finite(cue.pitch) || cue.pitch < 0.0f32 {
+        return false
+    }
+    marrow.Ui.play_client_sound(
+        cue.sound_hash,
+        marrow.SOUND_SOURCE_MASTER,
+        cue.volume,
+        cue.pitch,
+        true,
+        marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
+    )
+}
+
+/// Splits `\n`-separated UTF-8 text into `out` (skipping empty lines, capped at `max_lines`).
+pub fn split_lines_into(text: str, mut out: Vec<str>, max_lines: u64) {
+    out.clear()
+    if text.is_empty() {
+        return
+    }
+    let raw: [u8] = text
+    let n: u64 = raw.len()
+    let start: u64 = 0u64
+    let p: u64 = 0u64
+    while p <= n && out.len() < max_lines {
+        if p == n || raw[p] == '\n' {
+            let end: u64 = if p > start && raw[p - 1u64] == '\r' { p - 1u64 } else { p }
+            if end > start && std.bytes.is_valid_utf8(raw[start..end]) {
+                let s: str = try { std.text.from_utf8_slice(raw[start..end])? } catch { std.Malformed { .. } => "" }
+                if !s.is_empty() {
+                    out.push(move s)
+                }
+            }
+            start = p + 1u64
+        }
+        p += 1u64
+    }
+}
+
+priv fn append_slot_tooltip_lines(
+    item_hash: u64,
+    meta_id: u32,
+    mut tip_buf: [u8],
+    mut arena: Vec<u8>,
+) -> (u32, u16) needs { marrow.Ui } {
+    let total: i64 = marrow.Ui.item_tooltip_lines(item_hash, meta_id, mut tip_buf)
+    if total <= 4i64 {
+        return (0u32, 0u16)
+    }
+    let avail: u64 = if total.to_u64() < tip_buf.len() { total.to_u64() } else { tip_buf.len() }
+    let .Some((line_cnt, _flags)) = marrow.decode_tooltip_lines_header(tip_buf[0u64..avail]) else {
+        return (0u32, 0u16)
+    }
+    if line_cnt == 0u16 || arena.len() >= LIVE_TEXT_ARENA_CAP {
+        return (0u32, 0u16)
+    }
+    let start_off: u64 = arena.len()
+    let written: u64 = 0u64
+    let off: u64 = 4u64
+    let li: u16 = 0u16
+    while li < line_cnt && off < avail {
+        let .Some((span, next_off)) = marrow.decode_tooltip_line_at(tip_buf[0u64..avail], off) else {
+            break
+        }
+        off = next_off
+        let need_nl: u64 = if li > 0u16 { 1u64 } else { 0u64 }
+        if written + need_nl + span.text_len > LIVE_SLOT_TIP_CAP
+            || arena.len() + need_nl + span.text_len > LIVE_TEXT_ARENA_CAP
+        {
+            break
+        }
+        if need_nl == 1u64 {
+            arena.push('\n')
+            written += 1u64
+        }
+        let bi: u64 = 0u64
+        while bi < span.text_len {
+            let ch: u8 = tip_buf[span.text_off + bi]
+            arena.push(if ch == '\n' || ch == '\r' { ' ' } else { ch })
+            bi += 1u64
+        }
+        written += span.text_len
+        li += 1u16
+    }
+    if written == 0u64 {
+        (0u32, 0u16)
+    } else {
+        (start_off.to_u32(), written.to_u16())
+    }
+}
+
+priv fn read_screen_text(kind: u8, mut tmp: [u8]) -> str needs { marrow.Ui } {
+    let total: u32 = marrow.Ui.menu_screen_text(kind, mut tmp)
+    let n: u64 = if total.to_u64() > tmp.len() { tmp.len() } else { total.to_u64() }
+    if n == 0u64 || !std.bytes.is_valid_utf8(tmp[0u64..n]) {
+        return ""
+    }
+    try { std.text.from_utf8_slice(tmp[0u64..n])? } catch { std.Malformed { .. } => "" }
 }
 
 priv fn read_menu_title() -> str needs { marrow.Ui } {

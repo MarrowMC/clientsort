@@ -1,0 +1,406 @@
+namespace clientsort
+
+// Live server-side `NetC2s` execution backed by Marrow SDK 0.3.7:
+// `WorldRead.player_menu_info`, `WorldRead.player_menu_text`,
+// `WorldRead.player_menu_slots`, `WorldWrite.player_menu_permute`, and
+// `WorldWrite.player_menu_move`.
+//
+// All `DataComponentPatch` bytes remain inside the JVM; every untrusted packet
+// is rate-limited, checked for alive/non-spectator/exact non-negative
+// `container_id`/`stillValid`, and bounds/duplicate/overlap/forbidden-slot
+// validated BEFORE policy lookup.
+
+/// Executes a live server-side `clientsort:collect_c2s` payload.
+pub fn exec_live_server_collect(
+    mut rl: ServerRateLimiter,
+    mut scfg: ServerConfig,
+    mut slots_buf: [marrow.ServerMenuSlot],
+    mut text_buf: [u8],
+    sender: u32,
+    payload: CollectPayload,
+    t_ms: u64,
+) -> (PayloadResult, str) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let (pre_ok, pre_res, pre_msg, info, sc): (bool, PayloadResult, str, marrow.ServerMenuInfo, u64) =
+        server_open_checked(mut rl, sender, payload.container_id, t_ms, mut slots_buf)
+    if !pre_ok {
+        return (pre_res, pre_msg)
+    }
+    if payload.slot_ids.is_empty() {
+        return (.Success, "")
+    }
+    let ids: Vec<u16> = Vec.with_capacity<u16>(payload.slot_ids.len())
+    if validate_live_slot_list(slots_buf[0u64..sc], payload.slot_ids.view_of(), true, mut ids) is .Some(err) {
+        return (.InvalidData, err)
+    }
+    let (c_cls, c_anc): (str, Vec<str>) = read_server_container_identity(sender, payload.container_id, mut text_buf)
+    let first_is_p: bool = (slots_buf[ids[0u64].to_u64()].flags & marrow.MENU_SLOT_FLAG_PLAYER_INV) != 0u32
+    if !check_live_server_policy(scfg, first_is_p, c_cls, c_anc.view_of(), .Sort) {
+        return (.UnsupportedOp, "Sorting is disabled by server policy for this container.".clone())
+    }
+    let is_ded: bool = (info.flags & marrow.SERVER_MENU_FLAG_IS_DEDICATED) != 0u32
+    let (val_flags, thresh, want_log, want_err): (u32, u32, bool, bool) = server_move_validation(scfg, is_ded)
+    let flags: u32 = marrow.MENU_MOVE_COLLECT_SAME | marrow.MENU_MOVE_REVERSE_SRC | val_flags
+    let rc: i32 = marrow.WorldWrite.player_menu_move(
+        sender,
+        payload.container_id,
+        ids.view_of(),
+        ids.view_of(),
+        flags,
+        thresh,
+    )
+    let (res, msg): (PayloadResult, str) =
+        map_server_menu_rc(rc, mut scfg, if first_is_p { "" } else { c_cls }, .Sort, want_log, want_err, t_ms)
+    if res == .Success && rc > 0i32 {
+        if marrow.WorldRead.player_menu_info(sender, payload.container_id) is .Some(after) {
+            if after.state_id != info.state_id {
+                return (.Success, "state:${after.state_id}")
+            }
+        }
+    }
+    (res, msg)
+}
+
+/// Executes a live server-side `clientsort:sort_c2s` payload (atomic single-container bijection).
+pub fn exec_live_server_sort(
+    mut rl: ServerRateLimiter,
+    mut scfg: ServerConfig,
+    mut slots_buf: [marrow.ServerMenuSlot],
+    mut text_buf: [u8],
+    sender: u32,
+    payload: SortPayload,
+    t_ms: u64,
+) -> (PayloadResult, str) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let (pre_ok, pre_res, pre_msg, info, sc): (bool, PayloadResult, str, marrow.ServerMenuInfo, u64) =
+        server_open_checked(mut rl, sender, payload.container_id, t_ms, mut slots_buf)
+    if !pre_ok {
+        return (pre_res, pre_msg)
+    }
+    let mlen: u64 = payload.slot_mapping.len()
+    if mlen == 0u64 {
+        return (.Success, "")
+    }
+    if (mlen & 1u64) != 0u64 || mlen > sc * 2u64 || mlen > NET_MAX_SLOT_MAPPING {
+        return (.InvalidData, "Invalid sort slot mapping length.".clone())
+    }
+    let seen_src: [bool; 512] = [false; 512]
+    let seen_dst: [bool; 512] = [false; 512]
+    let pairs: Vec<u16> = Vec.with_capacity<u16>(mlen)
+    let shared_grp: u16 = 0u16
+    let i: u64 = 0u64
+    while i < mlen {
+        let sr: i32 = payload.slot_mapping[i]
+        let dr: i32 = payload.slot_mapping[i + 1u64]
+        if sr < 0i32 || dr < 0i32 || sr.to_u64() >= sc || dr.to_u64() >= sc {
+            return (.InvalidData, "Sort slot index out of bounds.".clone())
+        }
+        let su: u64 = sr.to_u64()
+        let du: u64 = dr.to_u64()
+        if seen_src[su] || seen_dst[du] {
+            return (.InvalidData, "Duplicate slot in sort mapping.".clone())
+        }
+        if is_live_server_slot_forbidden(slots_buf[su]) || is_live_server_slot_forbidden(slots_buf[du]) {
+            return (.InvalidData, "Sort mapping contains a disallowed slot.".clone())
+        }
+        if shared_grp == 0u16 {
+            shared_grp = slots_buf[su].container_group
+        }
+        if slots_buf[su].container_group != shared_grp || slots_buf[du].container_group != shared_grp {
+            return (.InvalidData, "Sort mapping spans multiple containers.".clone())
+        }
+        seen_src[su] = true
+        seen_dst[du] = true
+        pairs.push(sr.to_u16())
+        pairs.push(dr.to_u16())
+        i += 2u64
+    }
+    let k: u64 = 0u64
+    while k < sc {
+        if seen_src[k] != seen_dst[k] {
+            return (.InvalidData, "Sort mapping is not a bijection.".clone())
+        }
+        k += 1u64
+    }
+    let (c_cls, c_anc): (str, Vec<str>) = read_server_container_identity(sender, payload.container_id, mut text_buf)
+    let first_is_p: bool = (slots_buf[pairs[0u64].to_u64()].flags & marrow.MENU_SLOT_FLAG_PLAYER_INV) != 0u32
+    if !check_live_server_policy(scfg, first_is_p, c_cls, c_anc.view_of(), .Sort) {
+        return (.UnsupportedOp, "Sorting is disabled by server policy for this container.".clone())
+    }
+    let is_ded: bool = (info.flags & marrow.SERVER_MENU_FLAG_IS_DEDICATED) != 0u32
+    let (_vf, _th, want_log, want_err): (u32, u32, bool, bool) = server_move_validation(scfg, is_ded)
+    let rc: i32 = marrow.WorldWrite.player_menu_permute(sender, payload.container_id, pairs.view_of())
+    map_server_menu_rc(rc, mut scfg, if first_is_p { "" } else { c_cls }, .Sort, want_log, want_err, t_ms)
+}
+
+/// Executes a live server-side `clientsort:stack_fill_c2s` or `clientsort:transfer_c2s` payload.
+pub fn exec_live_server_directional(
+    mut rl: ServerRateLimiter,
+    mut scfg: ServerConfig,
+    mut slots_buf: [marrow.ServerMenuSlot],
+    mut text_buf: [u8],
+    sender: u32,
+    payload: DirectionalPayload,
+    is_transfer: bool,
+    t_ms: u64,
+) -> (PayloadResult, str) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let (pre_ok, pre_res, pre_msg, info, sc): (bool, PayloadResult, str, marrow.ServerMenuInfo, u64) =
+        server_open_checked(mut rl, sender, payload.container_id, t_ms, mut slots_buf)
+    if !pre_ok {
+        return (pre_res, pre_msg)
+    }
+    if payload.src_slot_ids.is_empty() || payload.dst_slot_ids.is_empty() {
+        return (.Success, "")
+    }
+    let src_ids: Vec<u16> = Vec.with_capacity<u16>(payload.src_slot_ids.len())
+    if validate_live_slot_list(slots_buf[0u64..sc], payload.src_slot_ids.view_of(), true, mut src_ids) is .Some(err) {
+        return (.InvalidData, err)
+    }
+    let dst_ids: Vec<u16> = Vec.with_capacity<u16>(payload.dst_slot_ids.len())
+    if validate_live_slot_list(slots_buf[0u64..sc], payload.dst_slot_ids.view_of(), true, mut dst_ids) is .Some(err) {
+        return (.InvalidData, err)
+    }
+    // Reject overlapping src and dst slot sets.
+    let in_src: [bool; 512] = [false; 512]
+    let si: u64 = 0u64
+    while si < src_ids.len() {
+        in_src[src_ids[si].to_u64()] = true
+        si += 1u64
+    }
+    let di: u64 = 0u64
+    while di < dst_ids.len() {
+        if in_src[dst_ids[di].to_u64()] {
+            return (.InvalidData, "Source and destination slot arrays overlap.".clone())
+        }
+        di += 1u64
+    }
+    let op: Operation = if is_transfer { .Transfer } else { .StackFill }
+    let (c_cls, c_anc): (str, Vec<str>) = read_server_container_identity(sender, payload.container_id, mut text_buf)
+    let src_is_p: bool = (slots_buf[src_ids[0u64].to_u64()].flags & marrow.MENU_SLOT_FLAG_PLAYER_INV) != 0u32
+    let dst_is_p: bool = (slots_buf[dst_ids[0u64].to_u64()].flags & marrow.MENU_SLOT_FLAG_PLAYER_INV) != 0u32
+    if !check_live_server_policy(scfg, src_is_p, c_cls, c_anc.view_of(), op)
+        || !check_live_server_policy(scfg, dst_is_p, c_cls, c_anc.view_of(), op)
+    {
+        return (.UnsupportedOp, "Operation is disabled by server policy for this container.".clone())
+    }
+    let is_ded: bool = (info.flags & marrow.SERVER_MENU_FLAG_IS_DEDICATED) != 0u32
+    let (val_flags, thresh, want_log, want_err): (u32, u32, bool, bool) = server_move_validation(scfg, is_ded)
+    let flags: u32 = val_flags
+        | (if is_transfer { marrow.MENU_MOVE_ALLOW_EMPTY } else { 0u32 })
+        | (if payload.reversed { marrow.MENU_MOVE_REVERSE_SRC } else { 0u32 })
+    let rc: i32 = marrow.WorldWrite.player_menu_move(
+        sender,
+        payload.container_id,
+        src_ids.view_of(),
+        dst_ids.view_of(),
+        flags,
+        thresh,
+    )
+    let blame_cls: str = if !dst_is_p || !src_is_p { c_cls } else { "" }
+    map_server_menu_rc(rc, mut scfg, blame_cls, op, want_log, want_err, t_ms)
+}
+
+priv fn server_open_checked(
+    mut rl: ServerRateLimiter,
+    sender: u32,
+    container_id: i32,
+    t_ms: u64,
+    mut slots_buf: [marrow.ServerMenuSlot],
+) -> (bool, PayloadResult, str, marrow.ServerMenuInfo, u64) needs { marrow.WorldRead } {
+    let empty_info: marrow.ServerMenuInfo = marrow.ServerMenuInfo {
+        container_id: -1i32
+        state_id: 0i32
+        slot_count: 0u32
+        flags: 0u32
+        menu_type_hash: 0u64
+    }
+    if sender == 0u32 {
+        return (false, .InvalidData, "Invalid sender.".clone(), empty_info, 0u64)
+    }
+    if !rate_limiter_allow(mut rl, sender, t_ms) {
+        return (false, .InvalidData, "Rate limit exceeded.".clone(), empty_info, 0u64)
+    }
+    let .Some(vitals) = marrow.WorldRead.player_vitals(sender) else {
+        return (false, .InvalidData, "Player not found.".clone(), empty_info, 0u64)
+    }
+    if (vitals.flags & marrow.PLAYER_FLAG_DEAD) != 0u32 {
+        return (false, .InvalidData, "Player is not alive.".clone(), empty_info, 0u64)
+    }
+    if vitals.game_mode == marrow.GAME_MODE_SPECTATOR {
+        return (false, .UnsupportedOp, "This operation is not available in spectator mode.".clone(), empty_info, 0u64)
+    }
+    // Never accept `-1` wildcard from an untrusted client packet.
+    if container_id < 0i32 {
+        return (false, .InvalidData, "Invalid container ID.".clone(), empty_info, 0u64)
+    }
+    let .Some(info) = marrow.WorldRead.player_menu_info(sender, container_id) else {
+        return (false, .InvalidData, "Container ID does not match an open menu.".clone(), empty_info, 0u64)
+    }
+    if info.container_id != container_id {
+        return (false, .InvalidData, "Container ID mismatch.".clone(), empty_info, 0u64)
+    }
+    if (info.flags & marrow.SERVER_MENU_FLAG_STILL_VALID) == 0u32 {
+        return (false, .InvalidData, "Container menu is no longer valid.".clone(), empty_info, 0u64)
+    }
+    let got: u64 = marrow.WorldRead.player_menu_slots(sender, container_id, mut slots_buf).to_u64()
+    let sc: u64 = if got < slots_buf.len() { got } else { slots_buf.len() }
+    if sc > MAX_SLOTS { sc = MAX_SLOTS }
+    (true, .Success, "", info, sc)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_live_server_slot_forbidden(s: marrow.ServerMenuSlot) -> bool {
+    if s.container_group == 0u16 {
+        return true
+    }
+    let bad: u32 = marrow.MENU_SLOT_FLAG_FAKE
+        | marrow.MENU_SLOT_FLAG_RESULT
+        | marrow.MENU_SLOT_FLAG_NON_INTERACTIVE
+        | marrow.MENU_SLOT_FLAG_DESTROY_ITEM
+    (s.flags & bad) != 0u32
+        || s.section == marrow.MENU_SLOT_SECTION_RESULT
+        || s.section == marrow.MENU_SLOT_SECTION_DESTROY_ITEM
+}
+
+priv fn validate_live_slot_list(
+    slots: [marrow.ServerMenuSlot],
+    raw_ids: [i32],
+    same_container: bool,
+    mut out: Vec<u16>,
+) -> Option<str> {
+    let sc: u64 = slots.len()
+    if raw_ids.len() > sc || raw_ids.len() > NET_MAX_SLOT_ARRAY {
+        return .Some("Slot array exceeds menu size.".clone())
+    }
+    let seen: [bool; 512] = [false; 512]
+    let grp: u16 = 0u16
+    let i: u64 = 0u64
+    while i < raw_ids.len() {
+        let r: i32 = raw_ids[i]
+        if r < 0i32 || r.to_u64() >= sc {
+            return .Some("Slot index out of bounds.".clone())
+        }
+        let u: u64 = r.to_u64()
+        if seen[u] {
+            return .Some("Duplicate slot index.".clone())
+        }
+        if is_live_server_slot_forbidden(slots[u]) {
+            return .Some("Disallowed slot index.".clone())
+        }
+        if same_container {
+            if grp == 0u16 {
+                grp = slots[u].container_group
+            } else if slots[u].container_group != grp {
+                return .Some("Slot array spans multiple containers.".clone())
+            }
+        }
+        seen[u] = true
+        out.push(r.to_u16())
+        i += 1u64
+    }
+    .None
+}
+
+priv fn read_server_container_identity(
+    sender: u32,
+    container_id: i32,
+    mut text_buf: [u8],
+) -> (str, Vec<str>) needs { marrow.WorldRead } {
+    let cls: str = read_server_text(sender, container_id, marrow.SERVER_MENU_TEXT_CONTAINER_CLASS, mut text_buf)
+    let sup: str = read_server_text(sender, container_id, marrow.SERVER_MENU_TEXT_CONTAINER_SUPERS, mut text_buf)
+    let anc: Vec<str> = Vec.new<str>()
+    split_lines_into(sup, mut anc, 32u64)
+    if cls.is_empty() {
+        let mc: str = read_server_text(sender, container_id, marrow.SERVER_MENU_TEXT_MENU_CLASS, mut text_buf)
+        return (mc, anc)
+    }
+    (cls, anc)
+}
+
+priv fn read_server_text(
+    sender: u32,
+    container_id: i32,
+    kind: u8,
+    mut tmp: [u8],
+) -> str needs { marrow.WorldRead } {
+    let total: u32 = marrow.WorldRead.player_menu_text(sender, container_id, kind, mut tmp)
+    let n: u64 = if total.to_u64() > tmp.len() { tmp.len() } else { total.to_u64() }
+    if n == 0u64 || !std.bytes.is_valid_utf8(tmp[0u64..n]) {
+        return ""
+    }
+    try { std.text.from_utf8_slice(tmp[0u64..n])? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn check_live_server_policy(
+    scfg: ServerConfig,
+    is_player_inv: bool,
+    container_cls: str,
+    container_anc: [str],
+    op: Operation,
+) -> bool {
+    let no_anc: [str; 0] = []
+    if is_player_inv {
+        server_policy_allows(scfg.class_policies.view_of(), CLS_PLAYER_INVENTORY, no_anc, op)
+    } else {
+        server_policy_allows(scfg.class_policies.view_of(), container_cls, container_anc, op)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn server_move_validation(scfg: ServerConfig, is_dedicated: bool) -> (u32, u32, bool, bool) {
+    let want_err: bool = is_dedicated && scfg.validation_active_server
+    let want_log: bool = scfg.always_log_unexpected_results || want_err
+    let flags: u32 = 0u32
+    if want_log {
+        if scfg.validate_item_type {
+            flags = flags | marrow.MENU_MOVE_VALIDATE_TYPE
+        }
+        if scfg.validate_stack_size {
+            flags = flags | marrow.MENU_MOVE_VALIDATE_SIZE
+        }
+    }
+    if want_err {
+        flags = flags | marrow.MENU_MOVE_ABORT_ON_MISMATCH
+    }
+    let thresh: u32 = if scfg.validate_stack_size_threshold > 0i32 {
+        scfg.validate_stack_size_threshold.to_u32()
+    } else {
+        0u32
+    }
+    (flags, thresh, want_log, want_err)
+}
+
+priv fn map_server_menu_rc(
+    rc: i32,
+    mut scfg: ServerConfig,
+    blame_cls: str,
+    op: Operation,
+    want_log: bool,
+    want_err: bool,
+    t_ms: u64,
+) -> (PayloadResult, str) needs { marrow.Core, marrow.Save } {
+    if rc >= 0i32 {
+        return (.Success, "")
+    }
+    if rc == marrow.MENU_OP_ERR_MISMATCH {
+        if want_log {
+            marrow.Core.log(.Warn, "[ClientSort] Unexpected slot result on '$blame_cls' during server operation.")
+        }
+        if want_err {
+            if !blame_cls.is_empty() && blame_cls != CLS_PLAYER_INVENTORY {
+                server_auto_blacklist(mut scfg, blame_cls, op, "$t_ms", "Post-operation slot mismatch")
+                server_config_save(scfg)
+            }
+            return (.InconsistentState, "Unexpected container state after operation.".clone())
+        }
+        return (.Success, "")
+    }
+    if rc == marrow.MENU_OP_ERR_INVALID_STATE {
+        return (.InconsistentState, "Container menu is no longer valid.".clone())
+    }
+    if rc == marrow.MENU_OP_ERR_FORBIDDEN_SLOT {
+        return (.UnsupportedOp, "Operation touches a disallowed slot.".clone())
+    }
+    if rc == marrow.MENU_OP_ERR_NO_PLAYER || rc == marrow.MENU_OP_ERR_NO_MENU || rc == marrow.MENU_OP_ERR_BAD_ARGS {
+        return (.InvalidData, "Invalid server menu operation arguments.".clone())
+    }
+    (.Failure, "Server menu operation failed.".clone())
+}

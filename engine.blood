@@ -47,6 +47,10 @@ pub struct EngineScratch {
     pub grp_ids: Vec<u16>
     /// Container-group score scratch (slot counts).
     pub grp_scores: Vec<u16>
+    /// Flat 512x512 bitset (4096 u64 = 32 KiB) of denied `(dst_menu_idx, src_menu_idx)` pairs from `Ui.menu_slot_may_place`.
+    pub may_place_deny: Vec<u64>
+    /// `true` when at least one bit in `may_place_deny` is set.
+    pub has_may_place_deny: bool
 }
 
 /// Returns a zero-allocation placeholder `EngineScratch` for `std.mem.replace`.
@@ -73,6 +77,8 @@ pub fn engine_scratch_placeholder() -> EngineScratch {
         server_dst: Vec.new<i32>()
         grp_ids: Vec.new<u16>()
         grp_scores: Vec.new<u16>()
+        may_place_deny: Vec.new<u64>()
+        has_may_place_deny: false
     }
 }
 
@@ -99,7 +105,55 @@ pub fn engine_scratch_new() -> EngineScratch {
         server_dst: Vec.filled<i32>(MAX_SLOTS, 0i32)
         grp_ids: Vec.filled<u16>(MAX_SLOTS, 0u16)
         grp_scores: Vec.filled<u16>(MAX_SLOTS, 0u16)
+        may_place_deny: Vec.filled<u64>(4096u64, 0u64)
+        has_may_place_deny: false
     }
+}
+
+/// Clears all recorded `(dst, src)` placement denials in `scratch`.
+@budget(max_heap_allocs: 0)
+pub fn scratch_clear_may_place_deny(mut scratch: EngineScratch) {
+    if !scratch.has_may_place_deny {
+        return
+    }
+    let i: u64 = 0u64
+    while i < scratch.may_place_deny.len() {
+        scratch.may_place_deny[i] = 0u64
+        i += 1u64
+    }
+    scratch.has_may_place_deny = false
+}
+
+/// Marks `(dst_menu_idx, src_menu_idx)` as rejected by `Ui.menu_slot_may_place`.
+@budget(max_heap_allocs: 0)
+pub fn scratch_deny_may_place(mut scratch: EngineScratch, dst_menu_idx: u16, src_menu_idx: u16) {
+    let d: u64 = dst_menu_idx.to_u64()
+    let s: u64 = src_menu_idx.to_u64()
+    if d >= MAX_SLOTS || s >= MAX_SLOTS || scratch.may_place_deny.len() < 4096u64 {
+        return
+    }
+    let bit: u64 = d * MAX_SLOTS + s
+    let word: u64 = bit >> 6u64
+    scratch.may_place_deny[word] = scratch.may_place_deny[word] | (1u64 << (bit & 63u64))
+    scratch.has_may_place_deny = true
+}
+
+/// Returns `true` when `dst` may accept `src` (structural flags and `Ui.menu_slot_may_place` bitset).
+@budget(max_heap_allocs: 0)
+pub fn pair_may_place(dst: SlotSnapshot, src: SlotSnapshot, has_deny: bool, deny: [u64]) -> bool {
+    if !slot_may_place_item(dst, src) {
+        return false
+    }
+    if !has_deny || slot_is_empty(src) || deny.len() < 4096u64 {
+        return true
+    }
+    let d: u64 = dst.menu_index.to_u64()
+    let s: u64 = src.menu_index.to_u64()
+    if d >= MAX_SLOTS || s >= MAX_SLOTS {
+        return true
+    }
+    let bit: u64 = d * MAX_SLOTS + s
+    (deny[bit >> 6u64] & (1u64 << (bit & 63u64))) == 0u64
 }
 
 /// Summary returned by a survival click planner.
@@ -1114,7 +1168,7 @@ pub fn plan_survival_sort(
             let src_s: SlotSnapshot = scratch.origin[si]
             let dst_s: SlotSnapshot = scratch.origin[pi]
             if !slot_is_empty(src_s) {
-                if !slot_may_place_item(dst_s, src_s) || src_s.count > slot_max_for_item(dst_s, src_s) {
+                if !pair_may_place(dst_s, src_s, scratch.has_may_place_deny, scratch.may_place_deny.view_of()) || src_s.count > slot_max_for_item(dst_s, src_s) {
                     // Keep the safe collect phase only (cursor is guaranteed empty after collect).
                     return PlanResult { click_count: after_collect_len, estimated_sounds: 0i32, ok: false, aborted: true }
                 }
@@ -1213,10 +1267,11 @@ pub fn plan_creative_sort(
     if n <= 1u64 {
         return 0u64
     }
-    // Keep original target_menu_index of each stack's source slot in `matched`.
+    // Keep original inventoryMenu slot index and pre-collect emptiness for every slot.
     let k: u64 = 0u64
     while k < n {
-        scratch.matched[k] = scratch.origin[k].target_menu_index
+        scratch.matched[k] = creative_inv_menu_slot(screen, scratch.origin[k])
+        scratch.orig_empty[k] = slot_is_empty(scratch.origin[k])
         k += 1u64
     }
     // Logical collect (backwards src, forwards dst).
@@ -1271,12 +1326,13 @@ pub fn plan_creative_sort(
     while i < n && out_n < scratch.plan_creative.len() {
         let si: u64 = scratch.sort_key[i].to_u64()
         let src_item: SlotSnapshot = scratch.origin[si]
-        let dst_slot: u16 = scratch.origin[i].target_menu_index
-        let orig_empty: bool = slot_is_empty(scratch.origin[i])
-        if !slot_is_empty(src_item) || !orig_empty {
+        let dst_slot: u16 = scratch.matched[i]
+        let was_empty: bool = scratch.orig_empty[i]
+        if dst_slot >= 1u16 && dst_slot <= 45u16 && (!slot_is_empty(src_item) || !was_empty) {
             scratch.plan_creative[out_n] = CreativeSetAction {
                 dst_menu_slot: dst_slot
-                src_menu_slot: if slot_is_empty(src_item) { 0xFFFFu16 } else { scratch.matched[si] }
+                // `MenuWrite.menu_creative_apply` requires `src_inv_slot < slot_count` even when `count == 0`.
+                src_menu_slot: if slot_is_empty(src_item) { dst_slot } else { scratch.matched[si] }
                 count: if slot_is_empty(src_item) { 0u32 } else { src_item.count }
                 play_sound
             }
@@ -1329,13 +1385,131 @@ pub fn build_server_sort_mapping(
     while i < n {
         let from_s: SlotSnapshot = scratch.origin[scratch.sort_key[i].to_u64()]
         let to_s: SlotSnapshot = scratch.origin[i]
-        scratch.server_mapping[i * 2u64] = from_s.target_menu_index.to_i32()
-        scratch.server_mapping[i * 2u64 + 1u64] = to_s.target_menu_index.to_i32()
+        scratch.server_mapping[i * 2u64] = creative_inv_menu_slot(screen, from_s).to_i32()
+        scratch.server_mapping[i * 2u64 + 1u64] = creative_inv_menu_slot(screen, to_s).to_i32()
         i += 1u64
     }
-    let total: u64 = n * 2u64
-    translate_slot_ids_for_server(screen, mut scratch.server_mapping.view_of_mut(), total)
-    total
+    n * 2u64
+}
+
+/// Returns the server-side / `player.inventoryMenu` slot index for `s`, applying the
+/// creative non-inventory-tab `-9` offset only when `s` is not already an unwrapped `SlotWrapper`.
+@budget(max_heap_allocs: 0)
+pub fn creative_inv_menu_slot(screen: ScreenSnapshot, s: SlotSnapshot) -> u16 {
+    let is_creative: bool = (screen.flags & SCREEN_F_CREATIVE) != 0u32
+    let inv_open: bool = (screen.flags & SCREEN_F_CREATIVE_INV_TAB) != 0u32
+    if is_creative && !inv_open && (s.flags & SLOT_F_WRAPPED) == 0u32 && s.target_menu_index >= 9u16 {
+        s.target_menu_index - 9u16
+    } else {
+        s.target_menu_index
+    }
+}
+
+/// Builds a server `CollectPayload.slotIds` list into `scratch.server_src`, returning the count.
+@budget(max_heap_allocs: 0)
+pub fn build_server_collect_ids(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    cfg: Config,
+    mut scratch: EngineScratch,
+) -> u64 {
+    let n: u64 = collect_operable_slots(
+        screen,
+        slots,
+        origin_ref,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.origin.view_of_mut(),
+    )
+    let i: u64 = 0u64
+    while i < n && i < scratch.server_src.len() {
+        scratch.server_src[i] = creative_inv_menu_slot(screen, scratch.origin[i]).to_i32()
+        i += 1u64
+    }
+    i
+}
+
+/// Builds server `srcSlotIds` / `dstSlotIds` into `scratch.server_src` and `scratch.server_dst`
+/// for `StackFill`, `MatchTransfer` (pre-filtered by `stacks_match`), or `Transfer`.
+/// Returns `(src_count, dst_count)`, or `(0, 0)` on empty or overlapping scopes.
+@budget(max_heap_allocs: 0)
+pub fn build_server_directional_ids(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    other_ref: u64,
+    op: Operation,
+    cfg: Config,
+    mut scratch: EngineScratch,
+) -> (u64, u64) {
+    let src_n: u64 = collect_operable_slots(
+        screen,
+        slots,
+        origin_ref,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.origin.view_of_mut(),
+    )
+    let dst_n: u64 = collect_operable_slots(
+        screen,
+        slots,
+        other_ref,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.other.view_of_mut(),
+    )
+    if src_n == 0u64 || dst_n == 0u64 {
+        return (0u64, 0u64)
+    }
+    if scratch.origin[0u64].container_group == scratch.other[0u64].container_group {
+        let oi: u64 = 0u64
+        while oi < src_n {
+            let di: u64 = 0u64
+            while di < dst_n {
+                if scratch.origin[oi].menu_index == scratch.other[di].menu_index {
+                    return (0u64, 0u64)
+                }
+                di += 1u64
+            }
+            oi += 1u64
+        }
+    }
+    let out_s: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < src_n && out_s < scratch.server_src.len() {
+        let s: SlotSnapshot = scratch.origin[ci]
+        let include: bool = if op == .MatchTransfer {
+            let hit: bool = false
+            if !slot_is_empty(s) {
+                let dj: u64 = 0u64
+                while dj < dst_n {
+                    if stacks_match(scratch.other[dj], s, cfg.always_match_by_type) {
+                        hit = true
+                        break
+                    }
+                    dj += 1u64
+                }
+            }
+            hit
+        } else {
+            true
+        }
+        if include {
+            scratch.server_src[out_s] = creative_inv_menu_slot(screen, s).to_i32()
+            out_s += 1u64
+        }
+        ci += 1u64
+    }
+    let out_d: u64 = 0u64
+    while out_d < dst_n && out_d < scratch.server_dst.len() {
+        scratch.server_dst[out_d] = creative_inv_menu_slot(screen, scratch.other[out_d]).to_i32()
+        out_d += 1u64
+    }
+    (out_s, out_d)
 }
 
 @budget(max_heap_allocs: 0)
@@ -1459,7 +1633,7 @@ priv fn plan_survival_directional(
             let dst: SlotSnapshot = scratch.other[j]
             if !slot_is_empty(dst)
                 && slot_same_item_same_components(src, dst)
-                && slot_may_place_item(dst, src)
+                && pair_may_place(dst, src, scratch.has_may_place_deny, scratch.may_place_deny.view_of())
             {
                 let dmax: u32 = slot_max_for_item(dst, src)
                 if dst.count < dmax && stage_len + 1u64 < scratch.stage_clicks.len() {
@@ -1485,7 +1659,7 @@ priv fn plan_survival_directional(
             let ej: u64 = 0u64
             while ej < dst_n && src.count > 0u32 {
                 let dst: SlotSnapshot = scratch.other[ej]
-                if slot_is_empty(dst) && slot_may_place_item(dst, src) {
+                if slot_is_empty(dst) && pair_may_place(dst, src, scratch.has_may_place_deny, scratch.may_place_deny.view_of()) {
                     let dmax: u32 = slot_max_for_item(dst, src)
                     if dmax > 0u32 && stage_len + 1u64 < scratch.stage_clicks.len() {
                         let delta: u32 = if dmax < src.count { dmax } else { src.count }

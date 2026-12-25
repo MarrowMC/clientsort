@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "03_live_container_720p",
-  "title": "ClientSort Live Container Buttons, Sort, Restock, Transfer, Shulker & Editor (1280x720)",
-  "description": "Exercises Pillar A live wiring on vanilla MC 26.4.1: chest (mixed partial 64/16/1/named/enchanted/bundle), Sort (Alphabet via Ctrl, Quantity via Shift, RawId via Alt), Restock, Transfer, interactive EditorScreen (RMB + arrow nudge + slot ignore + Escape), player inventory, shulker box non-nesting, and furnace.",
+  "title": "ClientSort Full Live Parity, Conservation, Keybinds, Creative & Relaunch (1280x720)",
+  "description": "Verifies all 8 containers (chest, double chest, barrel, shulker box non-nesting, player inventory, furnace, crafting table, Creative inventory menu_creative_apply), all 4 ops via buttons and keybinds (incl. MMB), useServerAcceleration true and false, all 4 sort orders (Creative, Alphabet, Quantity, Raw ID), dyed/enchanted/named/damaged/16-stack/unstackable/bundle conservation, tooltip-above-buttons (HUD_PHASE_CONTAINER_WIDGETS) and F1 visibility, EditorScreen cancel/save/locked slot, dark-mode buttons, and save/quit/relaunch persistence with no ghost screen at 1280x720 (guiScale 2).",
   "mods": [
     "clientsort"
   ],
@@ -14,6 +14,7 @@
   "allow_log_patterns": [
     "Failed to fetch user properties",
     "Failed to fetch Realms feature flags",
+    "Couldn't connect to realms",
     "loader_get_json: Failed to open JSON file",
     "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=ErrorResponse[path=/player/attributes",
     "MinecraftClientHttpException[type=HTTP_ERROR, status=401, response=null]",
@@ -50,6 +51,10 @@
     "cheats": true,
     "time": 6000,
     "weather": "clear"
+  },
+  "relaunch": {
+    "reuse_game_dir": true,
+    "world": "clientsort_live"
   },
   "preamble": [
     {
@@ -129,12 +134,12 @@
       "body": {
         "type": "fill_blocks",
         "min": [
-          -8,
+          -10,
           63,
           -8
         ],
         "max": [
-          8,
+          10,
           63,
           8
         ],
@@ -147,12 +152,12 @@
       "body": {
         "type": "fill_blocks",
         "min": [
-          -8,
+          -10,
           64,
           -8
         ],
         "max": [
-          8,
+          10,
           70,
           8
         ],
@@ -194,14 +199,54 @@
       "path": "/act",
       "body": {
         "type": "cmd",
+        "text": "/setblock 4 64 2 minecraft:chest[facing=north,type=left]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock 5 64 2 minecraft:chest[facing=north,type=right]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
         "text": "/setblock -2 64 2 minecraft:furnace[facing=north]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -4 64 2 minecraft:barrel[facing=north]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -6 64 2 minecraft:crafting_table"
       }
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 3
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block 0 64 2 container.1 with minecraft:leather_chestplate[minecraft:dyed_color=255] 1"
       }
     },
     {
@@ -217,6 +262,14 @@
       "path": "/act",
       "body": {
         "type": "cmd",
+        "text": "/item replace block 0 64 2 container.4 with minecraft:leather_chestplate[minecraft:dyed_color=16711680] 1"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
         "text": "/item replace block 0 64 2 container.5 with minecraft:apple 12"
       }
     },
@@ -225,7 +278,23 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace block 0 64 2 container.8 with minecraft:ender_pearl 10"
+        "text": "/item replace block 0 64 2 container.7 with minecraft:leather_chestplate[minecraft:dyed_color=65280] 1"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block 0 64 2 container.8 with minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5,\"minecraft:unbreaking\":3,\"minecraft:looting\":3}] 1"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block 0 64 2 container.10 with minecraft:ender_pearl 10"
       }
     },
     {
@@ -249,6 +318,14 @@
       "path": "/act",
       "body": {
         "type": "cmd",
+        "text": "/item replace block 0 64 2 container.15 with minecraft:netherite_ingot 3"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
         "text": "/item replace block 0 64 2 container.16 with minecraft:diamond_sword 1"
       }
     },
@@ -257,7 +334,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace block 0 64 2 container.19 with minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1"
+        "text": "/item replace block 0 64 2 container.20 with minecraft:diamond_sword[minecraft:enchantments={\"minecraft:bane_of_arthropods\":3}] 1"
       }
     },
     {
@@ -265,7 +342,15 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace block 0 64 2 container.21 with minecraft:bundle 1"
+        "text": "/item replace block 0 64 2 container.21 with minecraft:bundle[minecraft:bundle_contents=[{id:\"minecraft:emerald\",count:5}]] 1"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block 0 64 2 container.22 with minecraft:diamond_sword[minecraft:damage=250] 1"
       }
     },
     {
@@ -289,7 +374,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/clear @p"
+        "text": "/item replace block 4 64 2 container.3 with minecraft:oak_planks 25"
       }
     },
     {
@@ -297,7 +382,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p inventory.0 with minecraft:apple 20"
+        "text": "/item replace block 4 64 2 container.12 with minecraft:diamond 8"
       }
     },
     {
@@ -305,7 +390,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p inventory.4 with minecraft:gold_ingot 15"
+        "text": "/item replace block 4 64 2 container.25 with minecraft:iron_ingot 40"
       }
     },
     {
@@ -313,7 +398,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p inventory.8 with minecraft:blue_shulker_box 1"
+        "text": "/item replace block 5 64 2 container.2 with minecraft:oak_planks 50"
       }
     },
     {
@@ -321,7 +406,55 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/item replace entity @p hotbar.0 with minecraft:bread 8"
+        "text": "/item replace block 5 64 2 container.14 with minecraft:apple 9"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block 5 64 2 container.20 with minecraft:emerald 16"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block 5 64 2 container.26 with minecraft:stone 64"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block -4 64 2 container.4 with minecraft:wheat 18"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block -4 64 2 container.9 with minecraft:carrot 30"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block -4 64 2 container.17 with minecraft:wheat 22"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block -4 64 2 container.23 with minecraft:bread 6"
       }
     },
     {
@@ -353,6 +486,46 @@
       "path": "/act",
       "body": {
         "type": "cmd",
+        "text": "/clear @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.0 with minecraft:apple 10"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.4 with minecraft:gold_ingot 15"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.8 with minecraft:blue_shulker_box 1"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with minecraft:bread 8"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
         "text": "/gamemode survival @p"
       }
     },
@@ -369,8 +542,38 @@
       "type": "wait_state",
       "field": "client.ready",
       "value": true,
-      "timeout_ms": 20000,
+      "timeout_ms": 25000,
       "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/data get block 0 64 2 Items"
+      },
+      "phase": "snbt_before"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
     },
     {
       "method": "POST",
@@ -420,7 +623,7 @@
       "type": "wait_state",
       "field": "client.screen_class",
       "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
-      "timeout_ms": 5000,
+      "timeout_ms": 8000,
       "poll_ms": 50
     },
     {
@@ -438,9 +641,18 @@
       }
     },
     {
+      "type": "state_eq",
+      "field": "server.player.open_menu.slot_count",
+      "value": 63
+    },
+    {
       "type": "tree_has",
       "id": "mod:clientsort/clientsort.btn.c.0",
       "nonzero_bounds": true
+    },
+    {
+      "type": "tree_absent",
+      "id": "mod:clientsort/clientsort.btn.c.1"
     },
     {
       "type": "tree_has",
@@ -472,6 +684,13 @@
       "method": "POST",
       "path": "/wait",
       "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
         "frames": 4
       }
     },
@@ -498,11 +717,319 @@
       "method": "POST",
       "path": "/act",
       "body": {
+        "type": "mouse_move",
+        "x": 392,
+        "y": 123,
+        "space": "gui"
+      },
+      "phase": "tooltip_over_btn"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "14b_tooltip_over_buttons_720p.png",
+      "phase": "tooltip_over_btn"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "14b_tooltip_over_buttons_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "f1_check"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "f1",
+        "action": "tap"
+      },
+      "phase": "f1_check"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "f1_check"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "f1_check"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "14c_chest_f1_720p.png",
+      "phase": "f1_check"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "14c_chest_f1_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "f1_check"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "f1",
+        "action": "tap"
+      },
+      "phase": "f1_check"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "f1_check"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "button": "left",
+      "phase": "srv_sort_creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 14
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "srv_sort_creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "15a_chest_sorted_creative_720p.png",
+      "phase": "srv_sort_creative"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "15a_chest_sorted_creative_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
         "type": "key",
         "key": "LeftControl",
         "action": "down"
       },
-      "phase": "chest_sort_alpha"
+      "phase": "srv_sort_alpha"
     },
     {
       "method": "POST",
@@ -515,7 +1042,7 @@
       "type": "click_node",
       "id": "mod:clientsort/clientsort.btn.c.0",
       "button": "left",
-      "phase": "chest_sort_alpha"
+      "phase": "srv_sort_alpha"
     },
     {
       "method": "POST",
@@ -546,13 +1073,20 @@
         "key": "LeftControl",
         "action": "up"
       },
-      "phase": "chest_sort_alpha"
+      "phase": "srv_sort_alpha"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 16
+        "frames": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 12
       }
     },
     {
@@ -571,7 +1105,7 @@
         "y": 8,
         "space": "gui"
       },
-      "phase": "chest_sort_alpha"
+      "phase": "srv_sort_alpha"
     },
     {
       "method": "POST",
@@ -591,7 +1125,7 @@
       "expect_status": 200,
       "expect_content_type": "image/png",
       "save": "15_chest_sorted_alpha_720p.png",
-      "phase": "chest_sort_alpha"
+      "phase": "srv_sort_alpha"
     },
     {
       "type": "pixel_sanity",
@@ -607,7 +1141,7 @@
         "key": "LeftShift",
         "action": "down"
       },
-      "phase": "chest_sort_qty"
+      "phase": "srv_sort_qty"
     },
     {
       "method": "POST",
@@ -620,7 +1154,7 @@
       "type": "click_node",
       "id": "mod:clientsort/clientsort.btn.c.0",
       "button": "left",
-      "phase": "chest_sort_qty"
+      "phase": "srv_sort_qty"
     },
     {
       "method": "POST",
@@ -651,13 +1185,20 @@
         "key": "LeftShift",
         "action": "up"
       },
-      "phase": "chest_sort_qty"
+      "phase": "srv_sort_qty"
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 16
+        "frames": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 12
       }
     },
     {
@@ -676,7 +1217,7 @@
         "y": 8,
         "space": "gui"
       },
-      "phase": "chest_sort_qty"
+      "phase": "srv_sort_qty"
     },
     {
       "method": "POST",
@@ -696,7 +1237,7 @@
       "expect_status": 200,
       "expect_content_type": "image/png",
       "save": "16_chest_sorted_qty_720p.png",
-      "phase": "chest_sort_qty"
+      "phase": "srv_sort_qty"
     },
     {
       "type": "pixel_sanity",
@@ -705,10 +1246,581 @@
       "reject_blank": true
     },
     {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftAlt",
+        "action": "down"
+      },
+      "phase": "srv_sort_rawid"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "button": "left",
+      "phase": "srv_sort_rawid"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftAlt",
+        "action": "up"
+      },
+      "phase": "srv_sort_rawid"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 12
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "srv_sort_rawid"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "16b_chest_sorted_rawid_720p.png",
+      "phase": "srv_sort_rawid"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "16b_chest_sorted_rawid_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 248,
+        "y": 123,
+        "space": "gui"
+      },
+      "phase": "srv_sort_mmb"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 248,
+        "y": 123,
+        "button": "middle",
+        "action": "tap",
+        "space": "gui"
+      },
+      "phase": "srv_sort_mmb"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 12
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "snbt_after_srv"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/data get block 0 64 2 Items"
+      },
+      "phase": "snbt_after_srv"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          0.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "srv_fill"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "srv_fill"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.p.0",
+      "button": "right",
+      "phase": "srv_fill"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.ed.btn.1",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.ed.btn.1",
+      "button": "right",
+      "phase": "srv_fill"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.ed.done",
+      "button": "left",
+      "phase": "srv_fill"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_absent",
+      "id": "mod:clientsort/clientsort.ed.done"
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.c.1",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.p.1",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.1",
+      "button": "left",
+      "phase": "srv_fill"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:apple",
+      "expected": 22,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:gold_ingot",
+      "expected": 15,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:blue_shulker_box",
+      "expected": 1,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:bread",
+      "expected": 8,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "srv_fill"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace block 0 64 2 container.25 with minecraft:apple 2"
+      },
+      "phase": "srv_restock"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          0.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "srv_restock"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "srv_restock"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
       "type": "click_node",
       "id": "mod:clientsort/clientsort.btn.p.2",
       "button": "left",
-      "phase": "chest_restock"
+      "phase": "srv_restock"
     },
     {
       "method": "POST",
@@ -754,7 +1866,7 @@
         "y": 8,
         "space": "gui"
       },
-      "phase": "chest_restock"
+      "phase": "srv_restock"
     },
     {
       "method": "POST",
@@ -769,12 +1881,36 @@
       "value": 0
     },
     {
+      "type": "item_total_eq",
+      "item": "minecraft:apple",
+      "expected": 0,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:gold_ingot",
+      "expected": 15,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:blue_shulker_box",
+      "expected": 1,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
       "method": "GET",
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
       "save": "17_chest_restock_720p.png",
-      "phase": "chest_restock"
+      "phase": "srv_restock"
     },
     {
       "type": "pixel_sanity",
@@ -786,7 +1922,7 @@
       "type": "click_node",
       "id": "mod:clientsort/clientsort.btn.c.0",
       "button": "right",
-      "phase": "editor"
+      "phase": "editor_cancel"
     },
     {
       "method": "POST",
@@ -813,7 +1949,7 @@
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 6
+        "frames": 4
       }
     },
     {
@@ -829,7 +1965,7 @@
         "key": "LeftShift",
         "action": "down"
       },
-      "phase": "editor"
+      "phase": "editor_cancel"
     },
     {
       "method": "POST",
@@ -839,7 +1975,7 @@
         "key": "Right",
         "action": "tap"
       },
-      "phase": "editor"
+      "phase": "editor_cancel"
     },
     {
       "method": "POST",
@@ -849,7 +1985,7 @@
         "key": "LeftShift",
         "action": "up"
       },
-      "phase": "editor"
+      "phase": "editor_cancel"
     },
     {
       "method": "POST",
@@ -869,7 +2005,7 @@
         "action": "tap",
         "space": "gui"
       },
-      "phase": "editor"
+      "phase": "editor_cancel"
     },
     {
       "method": "POST",
@@ -887,7 +2023,7 @@
         "y": 8,
         "space": "gui"
       },
-      "phase": "editor"
+      "phase": "editor_cancel"
     },
     {
       "method": "POST",
@@ -902,7 +2038,7 @@
       "expect_status": 200,
       "expect_content_type": "image/png",
       "save": "18_editor_chest_720p.png",
-      "phase": "editor"
+      "phase": "editor_cancel"
     },
     {
       "type": "pixel_sanity",
@@ -914,7 +2050,7 @@
       "type": "click_node",
       "id": "mod:clientsort/clientsort.ed.cancel",
       "button": "left",
-      "phase": "editor"
+      "phase": "editor_cancel"
     },
     {
       "method": "POST",
@@ -929,13 +2065,6 @@
       "value": 0,
       "timeout_ms": 5000,
       "poll_ms": 20
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
-      }
     },
     {
       "method": "POST",
@@ -961,112 +2090,27 @@
         "key": "Escape",
         "action": "tap"
       },
-      "phase": "chest_close"
+      "phase": "editor_cancel"
     },
     {
       "type": "wait_state",
       "field": "client.screen_class",
       "value": null,
-      "timeout_ms": 5000,
+      "timeout_ms": 8000,
       "poll_ms": 50
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 4
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "e",
-        "action": "tap"
-      },
-      "phase": "player_inv"
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": "net.minecraft.client.gui.screens.inventory.InventoryScreen",
-      "timeout_ms": 5000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 4
+        "ticks": 3
       }
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "frames": 6
-      }
-    },
-    {
-      "type": "tree_has",
-      "id": "mod:clientsort/clientsort.btn.p.0",
-      "nonzero_bounds": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "mouse_move",
-        "x": 8,
-        "y": 8,
-        "space": "gui"
-      },
-      "phase": "player_inv"
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 4
-      }
-    },
-    {
-      "method": "GET",
-      "path": "/screenshot?stage=final",
-      "expect_status": 200,
-      "expect_content_type": "image/png",
-      "save": "19_player_inv_720p.png",
-      "phase": "player_inv"
-    },
-    {
-      "type": "pixel_sanity",
-      "file": "19_player_inv_720p.png",
-      "max_checker_edges": 0,
-      "reject_blank": true
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "key",
-        "key": "Escape",
-        "action": "tap"
-      },
-      "phase": "player_inv"
-    },
-    {
-      "type": "wait_state",
-      "field": "client.screen_class",
-      "value": null,
-      "timeout_ms": 5000,
-      "poll_ms": 50
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 4
+        "frames": 3
       }
     },
     {
@@ -1083,7 +2127,7 @@
         "pitch": 30,
         "dim": 0
       },
-      "phase": "shulker"
+      "phase": "shulker_srv"
     },
     {
       "method": "POST",
@@ -1111,13 +2155,13 @@
         "space": "gui",
         "hold_ticks": 2
       },
-      "phase": "shulker"
+      "phase": "shulker_srv"
     },
     {
       "type": "wait_state",
       "field": "client.screen_class",
       "value": "net.minecraft.client.gui.screens.inventory.ShulkerBoxScreen",
-      "timeout_ms": 5000,
+      "timeout_ms": 8000,
       "poll_ms": 50
     },
     {
@@ -1138,7 +2182,482 @@
       "type": "click_node",
       "id": "mod:clientsort/clientsort.btn.p.3",
       "button": "left",
-      "phase": "shulker"
+      "phase": "shulker_srv"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "shulker_srv"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:gold_ingot",
+      "expected": 0,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:blue_shulker_box",
+      "expected": 1,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:bread",
+      "expected": 8,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "20_shulker_transfer_720p.png",
+      "phase": "shulker_srv"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "20_shulker_transfer_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.3",
+      "button": "left",
+      "phase": "shulker_srv"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:gold_ingot",
+      "expected": 15,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "shulker_srv"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          4.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "double_chest"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "double_chest"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "server.player.open_menu.slot_count",
+      "value": 90
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftControl",
+        "action": "down"
+      },
+      "phase": "double_chest"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "button": "left",
+      "phase": "double_chest"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftControl",
+        "action": "up"
+      },
+      "phase": "double_chest"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 14
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "double_chest"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "22_double_chest_720p.png",
+      "phase": "double_chest"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "22_double_chest_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "double_chest"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          -3.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "barrel"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "barrel"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "server.player.open_menu.slot_count",
+      "value": 63
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "button": "left",
+      "phase": "barrel"
     },
     {
       "method": "POST",
@@ -1184,7 +2703,7 @@
         "y": 8,
         "space": "gui"
       },
-      "phase": "shulker"
+      "phase": "barrel"
     },
     {
       "method": "POST",
@@ -1194,21 +2713,16 @@
       }
     },
     {
-      "type": "state_eq",
-      "field": "client.menu.carried.count",
-      "value": 0
-    },
-    {
       "method": "GET",
       "path": "/screenshot?stage=final",
       "expect_status": 200,
       "expect_content_type": "image/png",
-      "save": "20_shulker_transfer_720p.png",
-      "phase": "shulker"
+      "save": "23_barrel_720p.png",
+      "phase": "barrel"
     },
     {
       "type": "pixel_sanity",
-      "file": "20_shulker_transfer_720p.png",
+      "file": "23_barrel_720p.png",
       "max_checker_edges": 0,
       "reject_blank": true
     },
@@ -1220,20 +2734,27 @@
         "key": "Escape",
         "action": "tap"
       },
-      "phase": "shulker"
+      "phase": "barrel"
     },
     {
       "type": "wait_state",
       "field": "client.screen_class",
       "value": null,
-      "timeout_ms": 5000,
+      "timeout_ms": 8000,
       "poll_ms": 50
     },
     {
       "method": "POST",
       "path": "/wait",
       "body": {
-        "ticks": 4
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
       }
     },
     {
@@ -1284,7 +2805,7 @@
       "type": "wait_state",
       "field": "client.screen_class",
       "value": "net.minecraft.client.gui.screens.inventory.FurnaceScreen",
-      "timeout_ms": 5000,
+      "timeout_ms": 8000,
       "poll_ms": 50
     },
     {
@@ -1300,6 +2821,11 @@
       "body": {
         "frames": 6
       }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.p.0",
+      "nonzero_bounds": true
     },
     {
       "method": "POST",
@@ -1347,8 +2873,2477 @@
       "type": "wait_state",
       "field": "client.screen_class",
       "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          -5.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "crafting"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "crafting"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.CraftingScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.p.0",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "crafting"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "24_crafting_table_720p.png",
+      "phase": "crafting"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "24_crafting_table_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "crafting"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.12 with minecraft:apple 4"
+      },
+      "phase": "player_inv"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.20 with minecraft:apple 6"
+      },
+      "phase": "player_inv"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "e",
+        "action": "tap"
+      },
+      "phase": "player_inv"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.InventoryScreen",
       "timeout_ms": 5000,
       "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.p.0",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 248,
+        "y": 189,
+        "space": "gui"
+      },
+      "phase": "player_inv"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 248,
+        "y": 189,
+        "button": "middle",
+        "action": "tap",
+        "space": "gui"
+      },
+      "phase": "player_inv"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 12
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "player_inv"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:apple",
+      "expected": 10,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "19_player_inv_720p.png",
+      "phase": "player_inv"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "19_player_inv_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "player_inv"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "t",
+        "action": "tap"
+      },
+      "phase": "cfg_client_mode"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.ChatScreen",
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "type": "wait_state",
+      "field": "client.text_input_active",
+      "value": true,
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "type_text",
+        "text": "/clientsort"
+      },
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Enter",
+        "action": "tap"
+      },
+      "phase": "cfg_client_mode"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.marrow_screen_open",
+      "value": true,
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.cfg.panel",
+      "nonzero_bounds": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.g.server_accel",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.tab.4",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.k.bind.0",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "o",
+        "action": "tap"
+      },
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.k.bind.3",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "j",
+        "action": "tap"
+      },
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.k.bind.4",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "k",
+        "action": "tap"
+      },
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.k.bind.5",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "l",
+        "action": "tap"
+      },
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.tab.5",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.b.dark",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.cfg.done",
+      "button": "left",
+      "phase": "cfg_client_mode"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.marrow_screen_open",
+      "value": false,
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.0 with minecraft:wheat 10"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.3 with minecraft:carrot 50"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.6 with minecraft:gold_ingot 15"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.9 with minecraft:blue_shulker_box 1"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with minecraft:bread 8"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          -3.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 248,
+        "y": 189,
+        "space": "gui"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "j",
+        "action": "tap"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 18
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 10
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:wheat",
+      "expected": 0,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:carrot",
+      "expected": 16,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:gold_ingot",
+      "expected": 15,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 248,
+        "y": 189,
+        "space": "gui"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "k",
+        "action": "tap"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 18
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 10
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:carrot",
+      "expected": 0,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:gold_ingot",
+      "expected": 15,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 248,
+        "y": 123,
+        "space": "gui"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 248,
+        "y": 123,
+        "button": "middle",
+        "action": "tap",
+        "space": "gui"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 20
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 10
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "o",
+        "action": "tap"
+      },
+      "phase": "cli_selector"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.sel.back",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "cli_selector"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "18b_selector_720p.png",
+      "phase": "cli_selector"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "18b_selector_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.sel.back",
+      "button": "left",
+      "phase": "cli_selector"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "tree_absent",
+      "id": "mod:clientsort/clientsort.sel.back"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "cli_keybinds"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          2.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "shulker_cli"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "shulker_cli"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ShulkerBoxScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 248,
+        "y": 189,
+        "space": "gui"
+      },
+      "phase": "shulker_cli"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "l",
+        "action": "tap"
+      },
+      "phase": "shulker_cli"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 18
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 10
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:gold_ingot",
+      "expected": 0,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:blue_shulker_box",
+      "expected": 1,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "shulker_cli"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          0.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "editor_save"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "editor_save"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftControl",
+        "action": "down"
+      },
+      "phase": "cli_sort_alpha"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "button": "left",
+      "phase": "cli_sort_alpha"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftControl",
+        "action": "up"
+      },
+      "phase": "cli_sort_alpha"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 30
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 12
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "button": "right",
+      "phase": "editor_save"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.ed.done",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftShift",
+        "action": "down"
+      },
+      "phase": "editor_save"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Right",
+        "action": "tap"
+      },
+      "phase": "editor_save"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftShift",
+        "action": "up"
+      },
+      "phase": "editor_save"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 248,
+        "y": 123,
+        "button": "left",
+        "action": "tap",
+        "space": "gui"
+      },
+      "phase": "editor_save"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.ed.done",
+      "button": "left",
+      "phase": "editor_save"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "tree_absent",
+      "id": "mod:clientsort/clientsort.ed.done"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftShift",
+        "action": "down"
+      },
+      "phase": "cli_sort_locked"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "button": "left",
+      "phase": "cli_sort_locked"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftShift",
+        "action": "up"
+      },
+      "phase": "cli_sort_locked"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 30
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 12
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "cli_sort_locked"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.menu.carried.count",
+      "value": 0
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "25_chest_dark_locked_720p.png",
+      "phase": "cli_sort_locked"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "25_chest_dark_locked_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "cli_sort_locked"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/data get block 0 64 2 Items"
+      },
+      "phase": "snbt_after_cli"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode creative @p"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.1 with minecraft:stone 12"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.4 with minecraft:apple 5"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.7 with minecraft:stone 28"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.11 with minecraft:leather_chestplate[minecraft:dyed_color=16711680] 1"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.15 with minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.19 with minecraft:ender_pearl 9"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p inventory.22 with minecraft:ender_pearl 11"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with minecraft:bread 8"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "e",
+        "action": "tap"
+      },
+      "phase": "creative"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen",
+      "timeout_ms": 5000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 404,
+        "y": 260,
+        "button": "left",
+        "action": "tap",
+        "space": "gui"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.p.0",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "26_creative_before_720p.png",
+      "phase": "creative"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "26_creative_before_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftControl",
+        "action": "down"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "click_node",
+      "id": "mod:clientsort/clientsort.btn.p.0",
+      "button": "left",
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "type": "wait_state",
+      "field": "client.synth_queue_len",
+      "value": 0,
+      "timeout_ms": 5000,
+      "poll_ms": 20
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "LeftControl",
+        "action": "up"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:stone",
+      "expected": 40,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:apple",
+      "expected": 5,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:ender_pearl",
+      "expected": 20,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:leather_chestplate",
+      "expected": 1,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:diamond_sword",
+      "expected": 1,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:bread",
+      "expected": 8,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "27_creative_sorted_720p.png",
+      "phase": "creative"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "27_creative_sorted_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/data get entity @p Inventory"
+      },
+      "phase": "creative"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "creative"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode survival @p"
+      },
+      "phase": "pre_relaunch"
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/save-all flush"
+      },
+      "phase": "pre_relaunch"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    }
+  ],
+  "reload_steps": [
+    {
+      "type": "wait_state",
+      "field": "client.ready",
+      "value": true,
+      "timeout_ms": 25000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "client.marrow_screen_open",
+      "value": false
+    },
+    {
+      "type": "state_eq",
+      "field": "client.screen_class",
+      "value": null
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:stone",
+      "expected": 40,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:ender_pearl",
+      "expected": 20,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "type": "item_total_eq",
+      "item": "minecraft:apple",
+      "expected": 5,
+      "include_inventory": true,
+      "include_carried": true,
+      "include_dropped": false
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          0.5,
+          64,
+          0.5
+        ],
+        "yaw": 0,
+        "pitch": 30,
+        "dim": 0
+      },
+      "phase": "relaunch_chest"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": "right",
+        "action": "tap",
+        "space": "gui",
+        "hold_ticks": 2
+      },
+      "phase": "relaunch_chest"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": "net.minecraft.client.gui.screens.inventory.ContainerScreen",
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "type": "state_eq",
+      "field": "server.player.open_menu.slot_count",
+      "value": 63
+    },
+    {
+      "type": "tree_has",
+      "id": "mod:clientsort/clientsort.btn.c.0",
+      "nonzero_bounds": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "mouse_move",
+        "x": 8,
+        "y": 8,
+        "space": "gui"
+      },
+      "phase": "relaunch_chest"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "28_relaunch_chest_720p.png",
+      "phase": "relaunch_chest"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "28_relaunch_chest_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "key",
+        "key": "Escape",
+        "action": "tap"
+      },
+      "phase": "relaunch_chest"
+    },
+    {
+      "type": "wait_state",
+      "field": "client.screen_class",
+      "value": null,
+      "timeout_ms": 8000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/data get block 0 64 2 Items"
+      },
+      "phase": "snbt_relaunch"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
     }
   ],
   "assertions": [
