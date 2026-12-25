@@ -3,11 +3,11 @@
 Mod {
     id: "clientsort"
     name: "ClientSort (Unofficial Marrow Port)"
-    version: "0.0.1"
+    version: "0.0.2"
     description: "Versatile and easy inventory sorting, stack filling, restocking, and transfers with inline buttons, a live layout editor, and optional server acceleration. Unofficial Marrow port of TerminalMC/ClientSort."
     icon: "assets/clientsort/icon.png"
     side: .Both
-    sdk: "^0.3.7"
+    sdk: "^0.3.8"
     mc: ["26.4.1"]
     license: "Apache-2.0"
     authors: ["MarrowMC", "NotRyken (upstream)"]

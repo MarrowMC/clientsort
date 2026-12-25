@@ -22,14 +22,13 @@ namespace clientsort
 //   validation, and `server_auto_blacklist` on `MENU_OP_ERR_MISMATCH`.
 // - Client-side survival `MenuWrite.menu_click` (drained per-frame in
 //   `on_hud_phase` / `on_hud_2d` as well as `on_client_tick`), creative-mode
-//   `MenuWrite.menu_creative_apply`, and pitch-ramping `Ui.play_client_sound`.
+//   `MenuWrite.menu_creative_apply`, and pitch-ramping `Ui.play_client_sound` /
+//   `Ui.play_client_sound_voice` (per-voice stop/replace when `allowSoundOverlap = false`).
 // - Native `TBL_KEYBIND` registration (6 bindings, MMB default for `Sort`)
 //   synced bidirectionally with `Options.keyMappings` and live vanilla conflict
 //   keys, plus `HOOK_SCREEN_LIFECYCLE` (`SCREEN_EVENT_OPEN_CONFIG`) and
 //   declarative Brigadier `/clientsort` + `/clientsort reload`.
 
-/// Minimum spacing (ms) between client interaction sounds when `allowSoundOverlap` is `false`.
-pub const SOUND_NO_OVERLAP_MIN_MS: u64 = 120u64
 /// Maximum client ticks to wait for post-collect `state_id` sync before sending `sort_c2s`.
 pub const DEFERRED_SORT_WAIT_TICKS: u8 = 10u8
 
@@ -81,8 +80,6 @@ pub struct LiveState {
     pub queue: InteractionQueue
     /// Pitch-ramping, cooldown-gated sound tracker.
     pub sound: SoundTracker
-    /// Monotonic ms of the last emitted `Ui.play_client_sound` (for `allowSoundOverlap = false`).
-    pub last_sound_ms: u64
     /// Scheduled `autoOp` triggers for the open container screen.
     pub auto_ops: AutoOpScheduler
     /// Transient centered warning overlay message.
@@ -142,7 +139,6 @@ pub fn live_state_new() -> LiveState {
         editor: editor_state_new()
         queue: interaction_queue_new()
         sound: sound_tracker_new()
-        last_sound_ms: 0u64
         auto_ops: auto_op_scheduler_new()
         overlay_msg: overlay_message_new()
         client_net: client_net_state_new()
@@ -1333,7 +1329,6 @@ priv fn drain_live_queue(mut st: LiveState, screen_gen: u64, container_id: i32) 
         return
     }
     let sh: u64 = st.overrides.sound_hash
-    let allow_ov: bool = st.config.allow_sound_overlap
     let i: u64 = 0u64
     while i < sent {
         if batch[i].play_sound {
@@ -1341,12 +1336,7 @@ priv fn drain_live_queue(mut st: LiveState, screen_gen: u64, container_id: i32) 
             let cue_opt: Option<SoundCue> = sound_next_cue(mut snd, st.config, sh, t_ms)
             st.sound = snd
             if cue_opt is .Some(cue) {
-                let spaced: bool = allow_ov
-                    || st.last_sound_ms == 0u64
-                    || t_ms >= st.last_sound_ms + SOUND_NO_OVERLAP_MIN_MS
-                if spaced && emit_sound_cue(cue) {
-                    st.last_sound_ms = t_ms
-                }
+                let _ = emit_sound_cue(cue)
             }
         }
         i += 1u64

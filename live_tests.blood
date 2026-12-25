@@ -659,11 +659,25 @@ test "hud_phase_screen_lifecycle_and_reload_message" {
             assert st.player_ops.messages[1u64].text.contains("reloaded")
         })
 
-        // `emit_sound_cue` rejects invalid/zero cues and accepts valid cues.
+        // `emit_sound_cue` rejects invalid/zero cues, fires overlapping one-shots for `voice_id == 0`,
+        // and stops/replaces a single active 2D voice on `SOUND_VOICE_ID` when `allowSoundOverlap = false`.
+        let xylo: u64 = std.hash.xxh64(INTERACTION_SOUND_DEFAULT, 0u64)
         assert !emit_sound_cue(SoundCue { sound_hash: 0u64, voice_id: 0u64, volume: 0.2f32, pitch: 1.0f32 })
-        assert emit_sound_cue(SoundCue {
-            sound_hash: std.hash.xxh64(INTERACTION_SOUND_DEFAULT, 0u64),
-            voice_id: 0u64, volume: 0.2f32, pitch: 1.25f32,
+        assert !emit_sound_cue(SoundCue { sound_hash: 0u64, voice_id: SOUND_VOICE_ID, volume: 0.2f32, pitch: 1.0f32 })
+        assert emit_sound_cue(SoundCue { sound_hash: xylo, voice_id: 0u64, volume: 0.2f32, pitch: 1.25f32 })
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.client_media.voices.len() == 0u64
+        })
+        assert emit_sound_cue(SoundCue { sound_hash: xylo, voice_id: SOUND_VOICE_ID, volume: 0.4f32, pitch: 0.75f32 })
+        assert emit_sound_cue(SoundCue { sound_hash: xylo, voice_id: SOUND_VOICE_ID, volume: 0.4f32, pitch: 1.5f32 })
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.client_media.voices.len() == 1u64
+            let v: marrow.SimClientVoice = st.client_media.voices[0u64]
+            assert v.voice_id == SOUND_VOICE_ID
+            assert v.sound_hash == xylo
+            assert v.source == marrow.SOUND_SOURCE_MASTER
+            assert v.ui_2d && !v.looping
+            assert v.pitch == 1.5f32
         })
 
         on_shutdown()
