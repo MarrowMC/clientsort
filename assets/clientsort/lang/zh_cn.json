@@ -1,10 +1,7 @@
 ﻿{
   "modmenu.descriptionTranslation.clientsort": "功能全面、操作便捷的物品栏整理。",
-
   "clientsort.name": "ClientSort",
-
   "resourcepack.clientsort.dark-mode": "ClientSort 深色模式",
-
   "key.category.clientsort.main": "ClientSort",
   "key.clientsort.edit": "打开编辑器",
   "key.clientsort.cancelAuto": "取消自动操作",
@@ -12,30 +9,22 @@
   "key.clientsort.op.stackFill": "填充堆叠",
   "key.clientsort.op.matchTransfer": "转移匹配物品",
   "key.clientsort.op.transfer": "转移",
-
   "message.clientsort.installCloth": "请安装 Cloth Config API 以访问模组选项。",
   "message.clientsort.configScreenDisabled": "Config screen is not available on this version.",
   "message.clientsort.viewModrinth": "在 Modrinth 上查看",
   "message.clientsort.configReloaded": "服务器配置已从 '%s' 重新加载！",
   "message.clientsort.checkLogs": "请检查游戏日志以获取更多信息。",
-
   "title.clientsort.groupSelector": "ClientSort 编辑器 - 选择要编辑的组件",
-
   "title.clientsort.positionEditor": "ClientSort 编辑器",
-
   "title.clientsort.confirm.saveAsDefault": "将按钮位置保存为默认",
   "message.clientsort.confirm.saveAsDefault": "你确定要将此按钮位置保存为默认吗？如果将来想要重置默认位置，必须通过主选项菜单进行操作。",
-
   "title.clientsort.confirm.splitPolicyClass": "拆分此策略",
   "message.clientsort.confirm.splitPolicyClass": "此策略当前由类 '%s' 指定。你确定要为此类 '%s' 创建一个单独的策略吗？如果将来想要撤销此更改，必须在主选项菜单中删除新策略。",
-
   "title.clientsort.confirm.splitPolicyTitle": "Split this Policy on Title",
   "message.clientsort.confirm.splitPolicyTitle": "This policy is currently specified by class '%s', with no title. Are you sure you want to create a separate policy with title '%s'? If you want to revert this change in future, you must delete the new policy in the main options menu.",
-
   "title.clientsort.confirm.disableButtons": "禁用物品栏触发按钮",
   "message.clientsort.confirm.disableButtons.1": "如果您想重新启用这些按钮，必须在查看物品栏时使用 %s 按键绑定，或在模组配置中访问 %s 选项卡。",
   "message.clientsort.confirm.disableButtons.2": "您确定要禁用所有按钮吗？",
-
   "editor.clientsort.buttons": "按钮",
   "editor.clientsort.enabled": "已启用",
   "editor.clientsort.disabled": "已禁用",
@@ -81,7 +70,6 @@
   "editor.clientsort.policyKey.menu": "活动菜单：%s",
   "editor.clientsort.policyKey.unset": "未设置",
   "editor.clientsort.policyKey.screen": "Screen: %s",
-
   "option.clientsort.general": "通用",
   "option.clientsort.interactionInterval": "交互间隔",
   "option.clientsort.interactionInterval.tooltip": "未使用服务器加速时，交互事件之间的最短时间（毫秒）。",
@@ -103,7 +91,6 @@
   "option.clientsort.transferReverseOrder.tooltip": "Whether to scan the source inventory backwards in transfer operations.",
   "option.clientsort.showDebugInfo": "显示调试信息",
   "option.clientsort.showDebugInfo.tooltip": "是否在图形界面上显示调试信息并启用调试日志记录。值将在重启游戏时重置。",
-
   "option.clientsort.sorting": "排序",
   "option.clientsort.sortOrder": "默认排序顺序",
   "option.clientsort.shiftSortOrder": "Shift 排序顺序",
@@ -120,7 +107,6 @@
   "option.clientsort.endOverrideItems.tooltip": "排序时，此列表中的物品将始终排在末尾。",
   "option.clientsort.overrideItems.tooltip.2": "接受物品标识符，例如 '%s'。",
   "option.clientsort.overrideItems.tooltip.2.item": "minecraft:red_shulker_box",
-
   "option.clientsort.matching": "匹配",
   "option.clientsort.alwaysMatchByType": "始终按类型匹配",
   "option.clientsort.alwaysMatchByType.tooltip": "物品匹配操作将始终匹配相同类型的物品。",
@@ -128,7 +114,6 @@
   "option.clientsort.typeMatchTags.tooltip.1": "具有此列表中任何标签的物品将仅按类型匹配。",
   "option.clientsort.typeMatchTags.tooltip.2": "仅在「始终按类型匹配」禁用时使用。",
   "option.clientsort.typeMatchTags.tooltip.3": "有关标签列表，请参见 %s。",
-
   "option.clientsort.sounds": "音效",
   "option.clientsort.playSoundSort": "播放整理音效",
   "option.clientsort.playSoundSort.tooltip": "在未使用服务器加速进行整理时是否播放音效。",
@@ -144,9 +129,7 @@
   "option.clientsort.soundVolume": "音量",
   "option.clientsort.allowSoundOverlap": "允许重叠",
   "option.clientsort.allowSoundOverlap.tooltip": "是否在开始新音效时允许先前的音效继续播放。",
-
   "option.clientsort.keybinds": "按键绑定",
-
   "option.clientsort.buttons": "按钮",
   "option.clientsort.showButtons": "显示按钮",
   "option.clientsort.showButtons.tooltip": "是否在图形界面上显示用于物品栏操作的额外按钮。",
@@ -166,7 +149,6 @@
   "option.clientsort.layoutDefaults.tooltip": "这些值由将相应值设置为 '-' 的策略使用。",
   "option.clientsort.layoutOffset.x": "X 轴偏移",
   "option.clientsort.layoutOffset.y": "Y 轴偏移",
-
   "option.clientsort.policies": "策略",
   "option.clientsort.policies.instructions": "说明",
   "option.clientsort.policies.description.1": "下面的策略列表允许您为每种物品栏类型配置按键绑定和按钮操作。",
@@ -186,14 +168,12 @@
   "option.clientsort.classPolicies.tooltip": "下面的每个条目对应一种特定类型的物品栏。",
   "option.clientsort.screenClassBlacklist": "Screen Class Blacklist",
   "option.clientsort.screenClassBlacklist.tooltip": "The policies above are based on the inventory or menu class. If you want to disable buttons and sorting for a particular type of screen that doesn't have a unique inventory or menu class, add it here.",
-
   "hotbarScope.clientsort.HOTBAR": "快捷栏",
   "hotbarScope.clientsort.HOTBAR.tooltip": "快捷栏将作为单独的容器处理。",
   "hotbarScope.clientsort.INVENTORY": "物品栏",
   "hotbarScope.clientsort.INVENTORY.tooltip": "快捷栏将作为主物品栏的一部分处理。",
   "hotbarScope.clientsort.NONE": "无",
   "hotbarScope.clientsort.NONE.tooltip": "不处理快捷栏。",
-
   "extraSlotScope.clientsort.EXTRA": "额外",
   "extraSlotScope.clientsort.EXTRA.tooltip": "额外槽位将作为单独的容器处理。",
   "extraSlotScope.clientsort.HOTBAR": "快捷栏",
@@ -202,26 +182,22 @@
   "extraSlotScope.clientsort.INVENTORY.tooltip": "额外槽位将作为主物品栏的一部分处理。",
   "extraSlotScope.clientsort.NONE": "无",
   "extraSlotScope.clientsort.NONE.tooltip": "不处理额外槽位。",
-
   "sortOrder.clientsort.none": "无",
   "sortOrder.clientsort.alphabet": "字母顺序",
   "sortOrder.clientsort.creative": "创造模式顺序",
   "sortOrder.clientsort.quantity": "数量",
   "sortOrder.clientsort.rawId": "原始 ID",
-
   "triggerButton.clientsort.SORT": "整理",
   "triggerButton.clientsort.STACK_FILL": "填充堆叠",
   "triggerButton.clientsort.MATCH_TRANSFER": "转移匹配物品",
   "triggerButton.clientsort.TRANSFER": "转移",
   "triggerButton.clientsort.NONE": "无",
-
   "payloadResult.clientsort.success": "操作成功。",
   "payloadResult.clientsort.unknown": "服务器返回了无法识别的失败代码。",
   "payloadResult.clientsort.failure": "服务器遇到意外错误。",
   "payloadResult.clientsort.failure.unsupportedOp": "服务器不支持在此物品栏中执行此操作。",
   "payloadResult.clientsort.failure.invalidData": "由于载荷数据无效，服务器拒绝了此操作。",
   "payloadResult.clientsort.failure.inconsistentState": "由于物品栏状态不一致，服务器已中止并禁用此操作。",
-
   "error.clientsort.low": "过低",
   "error.clientsort.high": "过高",
   "error.clientsort.identifier.parse": "无效的资源定位符",
@@ -229,5 +205,8 @@
   "error.clientsort.classPolicy.pattern": "数据不符合要求的模式：%s",
   "error.clientsort.classPolicy.classNotFound": "找不到与名称匹配的类：%s",
   "error.clientsort.classPolicy.parseOffset": "无法从数据中解析偏移量：(%s,%s)",
-  "error.clientsort.triggerButton.duplicate": "每个按钮只能出现一次"
+  "error.clientsort.triggerButton.duplicate": "每个按钮只能出现一次",
+  "key.clientsort.cancel_auto": "取消自动操作",
+  "key.clientsort.op.stack_fill": "填充堆叠",
+  "key.clientsort.op.match_transfer": "转移匹配物品"
 }

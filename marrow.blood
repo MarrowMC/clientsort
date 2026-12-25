@@ -4,18 +4,37 @@ Mod {
     id: "clientsort"
     name: "ClientSort (Unofficial Marrow Port)"
     version: "0.0.1"
+    description: "Versatile and easy inventory sorting, stack filling, restocking, and transfers with inline buttons, a live layout editor, and optional server acceleration. Unofficial Marrow port of TerminalMC/ClientSort."
+    icon: "assets/clientsort/icon.png"
     side: .Both
-    sdk: "^0.3.6"
+    sdk: "^0.3.7"
     mc: ["26.4.1"]
     license: "Apache-2.0"
-    authors: ["MarrowMC (unofficial port; original by TerminalMC / NotRyken)"]
-    caps: [.WorldRead, .Input, .Hud, .MenuWrite, .Assets, .Net, .Save]
+    authors: ["MarrowMC", "NotRyken (upstream)"]
+    contributors: [
+        "Siphalor (Mouse Wheelie, Apache-2.0)",
+        "Evan Steinkerchner / Roundaround (Inventory Management, MIT)",
+        "TauCu (upstream)",
+        "octoturt (upstream)",
+        "Xinyang-Gao (zh_cn)",
+        "rfin0 (ru_ru)"
+    ]
+    repo: "https://github.com/MarrowMC/clientsort"
+    homepage: "https://github.com/MarrowMC/clientsort"
+    issues: "https://github.com/MarrowMC/clientsort/issues"
+    links: [
+        Link { key: "Upstream", url: "https://github.com/TerminalMC/ClientSort" }
+    ]
+    namespaces: ["clientsort"]
+    has_config_screen: true
+    caps: [.WorldRead, .WorldWrite, .Input, .InputWrite, .Hud, .MenuWrite, .Assets, .Net, .Save]
     hooks: [
         .Init,
         .Shutdown,
         .ClientTick,
         .ServerTick,
         .Hud2d,
+        .HudPhase,
         .Input,
         .PlayerJoin,
         .PlayerLeave,
@@ -25,7 +44,20 @@ Mod {
         .ConfigReload,
         .CommandExec,
         .ClientCommand,
-        .ScreenMouse
+        .ScreenMouse,
+        .ScreenLifecycle
+    ]
+    commands: [
+        Command {
+            name: "clientsort"
+            side: .Server
+            perm_level: 0
+            executable: true
+            children: [
+                Literal { name: "config", perm_level: 0, executable: true },
+                Literal { name: "reload", perm_level: 2, executable: true }
+            ]
+        }
     ]
     deps: []
 }

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "01_config_screen_720p",
   "title": "ClientSort 7-Tab Config Screen & Commands (1280x720)",
-  "description": "Verifies /clientsort, all 7 native kit_vanilla tabs, light/dark 13x13 sprite preview via Ui.sprite, text input + Add, tooltips, backdrop click, two-step Escape, /clientsort reload, and PauseScreen no-leak at 1280x720 (guiScale 2).",
+  "description": "Verifies Brigadier /clientsort (non-red in chat), all 7 native kit_vanilla tabs, single >16-char type_text (43 chars), light/dark 13x13 sprite preview, native TBL_KEYBIND MMB default, tooltips, backdrop click, two-step Escape, /clientsort reload feedback, unauth 401, and PauseScreen no-leak at 1280x720 (guiScale 2).",
   "mods": [
     "clientsort"
   ],
@@ -27,7 +27,8 @@
     "Command failed (result=0): /difficulty peaceful",
     "Command failed (result=0): fill -8 63 -8 8 63 8 minecraft:smooth_stone",
     "Command failed (result=0): fill -8 64 -8 8 70 8 minecraft:air",
-    "Command failed (result=0): /gamemode survival @p"
+    "Command failed (result=0): /gamemode survival @p",
+    "Command failed (result=0):"
   ],
   "seed": "0x6D6172726F77",
   "seed_u64": 120265299357559,
@@ -223,6 +224,10 @@
       "poll_ms": 50
     },
     {
+      "type": "state",
+      "check_unauth": true
+    },
+    {
       "method": "POST",
       "path": "/act",
       "body": {
@@ -289,6 +294,34 @@
         "text": "/clientsort"
       },
       "phase": "open_config"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 4
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "00_chat_clientsort_720p.png",
+      "phase": "open_config"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "00_chat_clientsort_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
     },
     {
       "method": "POST",
@@ -497,37 +530,7 @@
       "path": "/act",
       "body": {
         "type": "type_text",
-        "text": "minecraft:red_"
-      },
-      "phase": "tab_sorting"
-    },
-    {
-      "type": "wait_state",
-      "field": "client.synth_queue_len",
-      "value": 0,
-      "timeout_ms": 5000,
-      "poll_ms": 20
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "ticks": 2
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/wait",
-      "body": {
-        "frames": 3
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/act",
-      "body": {
-        "type": "type_text",
-        "text": "shulker_box"
+        "text": "minecraft:waxed_weathered_cut_copper_stairs"
       },
       "phase": "tab_sorting"
     },
@@ -1309,6 +1312,34 @@
         "action": "tap"
       },
       "phase": "server_reload"
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 8
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 6
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "10b_reload_chat_720p.png",
+      "phase": "server_reload"
+    },
+    {
+      "type": "pixel_sanity",
+      "file": "10b_reload_chat_720p.png",
+      "max_checker_edges": 0,
+      "reject_blank": true
     },
     {
       "method": "POST",

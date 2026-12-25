@@ -1,0 +1,472 @@
+namespace clientsort
+
+// Declarative `MCNT` `TBL_KEYBIND` registration (all 6 upstream keybinds) and
+// bidirectional synchronization with Minecraft's `Options.keyMappings` via
+// `marrow.Input.keybinds` and `marrow.InputWrite.keybind_set`.
+
+/// Category translation key matching upstream `KeyMapping.Category.register(clientsort:main)`.
+pub const KB_CATEGORY_KEY: str = "key.category.clientsort.main"
+/// `TBL_KEYBIND` path for `Open Editor` (`key.clientsort.edit`).
+pub const KB_PATH_EDIT: str = "edit"
+/// `TBL_KEYBIND` path for `Cancel Auto Operation` (`key.clientsort.cancel_auto`).
+pub const KB_PATH_CANCEL_AUTO: str = "cancel_auto"
+/// `TBL_KEYBIND` path for `Sort` (`key.clientsort.op.sort`, seeded to MMB on first run).
+pub const KB_PATH_SORT: str = "op.sort"
+/// `TBL_KEYBIND` path for `Fill Stacks` (`key.clientsort.op.stack_fill`).
+pub const KB_PATH_STACK_FILL: str = "op.stack_fill"
+/// `TBL_KEYBIND` path for `Restock` (`key.clientsort.op.match_transfer`).
+pub const KB_PATH_MATCH_TRANSFER: str = "op.match_transfer"
+/// `TBL_KEYBIND` path for `Transfer` (`key.clientsort.op.transfer`).
+pub const KB_PATH_TRANSFER: str = "op.transfer"
+
+/// SDL3 mouse button code for middle mouse button (`SDL_BUTTON_MIDDLE = 2`).
+pub const SDL_MOUSE_MIDDLE: i32 = 2i32
+/// `.bcfg` key recording that initial `.bcfg` keybinds (including MMB for `op.sort`) were seeded once.
+pub const CFG_KEY_SORT_SEEDED: str = "key.sortSeeded"
+
+/// Registers all 6 ClientSort `TBL_KEYBIND` entries into `pack`.
+/// Harvested automatically by `marrow fuse --compile`.
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    pack.add_keybind(MOD_ID, KB_PATH_EDIT, KB_CATEGORY_KEY, make_gui_keybind_def(0u16))
+    pack.add_keybind(MOD_ID, KB_PATH_CANCEL_AUTO, KB_CATEGORY_KEY, make_gui_keybind_def(0u16))
+    // `TBL_KEYBIND.default_key` stores GLFW keyboard codes only; `op.sort` is seeded
+    // to `KEY_TYPE_MOUSE` / `SDL_MOUSE_MIDDLE` once on first client boot via `InputWrite.keybind_set`.
+    pack.add_keybind(MOD_ID, KB_PATH_SORT, KB_CATEGORY_KEY, make_gui_keybind_def(0u16))
+    pack.add_keybind(MOD_ID, KB_PATH_STACK_FILL, KB_CATEGORY_KEY, make_gui_keybind_def(0u16))
+    pack.add_keybind(MOD_ID, KB_PATH_MATCH_TRANSFER, KB_CATEGORY_KEY, make_gui_keybind_def(0u16))
+    pack.add_keybind(MOD_ID, KB_PATH_TRANSFER, KB_CATEGORY_KEY, make_gui_keybind_def(0u16))
+}
+
+priv fn make_gui_keybind_def(default_glfw: u16) -> content.KeybindDef {
+    content.KeybindDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        category_off: 0u32
+        category_len: 0u32
+        default_key: default_glfw
+        mod_mask: 0u16
+        context: content.KEYCTX_GUI
+    }
+}
+
+/// Returns the `KeyMapping.getName()` translation key for keybind slot `idx` (`0..=5`).
+@budget(max_heap_allocs: 0)
+pub fn kb_name_key(idx: u32) -> str {
+    if idx == 0u32 { "key.clientsort.edit" }
+    else if idx == 1u32 { "key.clientsort.cancel_auto" }
+    else if idx == 2u32 { "key.clientsort.op.sort" }
+    else if idx == 3u32 { "key.clientsort.op.stack_fill" }
+    else if idx == 4u32 { "key.clientsort.op.match_transfer" }
+    else { "key.clientsort.op.transfer" }
+}
+
+/// Returns `xxh64(KeyMapping.getName(), 0)` for keybind slot `idx` (`0..=5`).
+@budget(max_heap_allocs: 0)
+pub fn kb_name_hash(idx: u32) -> u64 {
+    std.hash.xxh64(kb_name_key(idx), 0u64)
+}
+
+/// One native `(key_type, sdl_code)` binding mirrored from `Options.keyMappings`.
+@derive(Copy, Eq)
+pub struct NativeKey {
+    /// `marrow.KEY_TYPE_KEYBOARD` (`0`) or `marrow.KEY_TYPE_MOUSE` (`1`).
+    pub key_type: u8
+    /// SDL3 scancode (`0` = unbound) or SDL3 mouse button (`1..=32`).
+    pub sdl_code: i32
+}
+
+/// Returns an unbound `NativeKey`.
+@budget(max_heap_allocs: 0)
+pub fn native_key_unbound() -> NativeKey {
+    NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 0i32 }
+}
+
+/// Returns `true` when `nk` is bound and matches `(key_type, sdl_code)`.
+@budget(max_heap_allocs: 0)
+pub fn native_key_matches(nk: NativeKey, key_type: u8, sdl_code: i32) -> bool {
+    if sdl_code <= 0i32 {
+        return false
+    }
+    nk.key_type == key_type && nk.sdl_code == sdl_code
+}
+
+/// Cached native `Options.keyMappings` snapshot for our 6 bindings and vanilla conflict keys.
+@derive(Copy, Eq)
+pub struct NativeKeyCache {
+    /// Last synced `Input.keybinds_revision()` (`0` = not yet synced).
+    pub revision: u64
+    /// `true` once `key.clientsort.op.sort` was found in `Options.keyMappings`.
+    pub found_mod_keys: bool
+    /// `true` once the first-run MMB seed check has completed.
+    pub sort_seeded: bool
+    /// Mirrored ClientSort bindings (`0..=5`).
+    pub mod_keys: [NativeKey; 6]
+    /// Vanilla `key.pickItem` (default SDL3 mouse 2 = MMB).
+    pub pick_item: NativeKey
+    /// Vanilla `key.drop` (default SDL3 scancode 20 = Q).
+    pub drop_item: NativeKey
+    /// Vanilla `key.swapOffhand` (default SDL3 scancode 9 = F).
+    pub swap_offhand: NativeKey
+    /// Vanilla `key.hotbar.1` .. `key.hotbar.9`.
+    pub hotbar: [NativeKey; 9]
+}
+
+/// Creates a `NativeKeyCache` initialized to vanilla defaults before the first catalog sync.
+@budget(max_heap_allocs: 0)
+pub fn native_key_cache_new() -> NativeKeyCache {
+    NativeKeyCache {
+        revision: 0u64
+        found_mod_keys: false
+        sort_seeded: false
+        mod_keys: [
+            native_key_unbound(),
+            native_key_unbound(),
+            NativeKey { key_type: marrow.KEY_TYPE_MOUSE, sdl_code: SDL_MOUSE_MIDDLE },
+            native_key_unbound(),
+            native_key_unbound(),
+            native_key_unbound(),
+        ]
+        pick_item: NativeKey { key_type: marrow.KEY_TYPE_MOUSE, sdl_code: SDL_MOUSE_MIDDLE }
+        drop_item: NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 20i32 }
+        swap_offhand: NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 9i32 }
+        hotbar: [
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 30i32 },
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 31i32 },
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 32i32 },
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 33i32 },
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 34i32 },
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 35i32 },
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 36i32 },
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 37i32 },
+            NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: 38i32 },
+        ]
+    }
+}
+
+/// Evaluates `VanillaKeyConflicts` against the live mirrored vanilla `Options.keyMappings`.
+@budget(max_heap_allocs: 0)
+pub fn native_vanilla_conflicts(cache: NativeKeyCache, key_type: u8, sdl_code: i32) -> VanillaKeyConflicts {
+    let hb: bool = false
+    let i: u64 = 0u64
+    while i < 9u64 {
+        if native_key_matches(cache.hotbar[i], key_type, sdl_code) {
+            hb = true
+            break
+        }
+        i += 1u64
+    }
+    VanillaKeyConflicts {
+        matches_pick_item: native_key_matches(cache.pick_item, key_type, sdl_code)
+        matches_drop: native_key_matches(cache.drop_item, key_type, sdl_code)
+        matches_swap_offhand: native_key_matches(cache.swap_offhand, key_type, sdl_code)
+        matches_hotbar: hb
+    }
+}
+
+/// Syncs `cache` (and `cfg.keybinds` when native `TBL_KEYBIND` entries exist) whenever
+/// `Input.keybinds_revision()` changes. Seeds `key.clientsort.op.sort` (and any other
+/// non-unbound `.bcfg` keybinds) once on first run when `TBL_KEYBIND` registered them unbound.
+/// Returns `true` if `cfg.keybinds` changed.
+pub fn sync_native_keybinds(
+    mut cache: NativeKeyCache,
+    mut cfg: Config,
+) -> bool needs { marrow.Input, marrow.InputWrite, marrow.Save } {
+    let rev: u64 = marrow.Input.keybinds_revision()
+    if rev == 0u64 || rev == cache.revision {
+        return false
+    }
+    let total: u32 = marrow.Input.keybind_count()
+    if total == 0u32 {
+        return false
+    }
+    cache.revision = rev
+
+    let h_mod: [u64; 6] = [
+        kb_name_hash(0u32), kb_name_hash(1u32), kb_name_hash(2u32),
+        kb_name_hash(3u32), kb_name_hash(4u32), kb_name_hash(5u32),
+    ]
+    let h_pick: u64 = std.hash.xxh64("key.pickItem", 0u64)
+    let h_drop: u64 = std.hash.xxh64("key.drop", 0u64)
+    let h_swap: u64 = std.hash.xxh64("key.swapOffhand", 0u64)
+    let h_hb: [u64; 9] = [
+        std.hash.xxh64("key.hotbar.1", 0u64),
+        std.hash.xxh64("key.hotbar.2", 0u64),
+        std.hash.xxh64("key.hotbar.3", 0u64),
+        std.hash.xxh64("key.hotbar.4", 0u64),
+        std.hash.xxh64("key.hotbar.5", 0u64),
+        std.hash.xxh64("key.hotbar.6", 0u64),
+        std.hash.xxh64("key.hotbar.7", 0u64),
+        std.hash.xxh64("key.hotbar.8", 0u64),
+        std.hash.xxh64("key.hotbar.9", 0u64),
+    ]
+
+    let page: [marrow.KeybindInfo; 32] = [marrow.keybind_info_empty(); 32]
+    let seen_mod: [bool; 6] = [false; 6]
+    let start: u32 = 0u32
+    while start < total {
+        let got: u32 = marrow.Input.keybinds(start, mut page)
+        if got == 0u32 {
+            break
+        }
+        let i: u64 = 0u64
+        while i < got.to_u64() {
+            let info: marrow.KeybindInfo = page[i]
+            let nk: NativeKey = if (info.flags & marrow.KEYBIND_FLAG_UNBOUND) != 0u32 {
+                native_key_unbound()
+            } else {
+                NativeKey { key_type: info.key_type, sdl_code: info.key_code }
+            }
+            if info.id_hash == h_pick {
+                cache.pick_item = nk
+            } else if info.id_hash == h_drop {
+                cache.drop_item = nk
+            } else if info.id_hash == h_swap {
+                cache.swap_offhand = nk
+            } else {
+                let matched_hb: bool = false
+                let hi: u64 = 0u64
+                while hi < 9u64 {
+                    if info.id_hash == h_hb[hi] {
+                        cache.hotbar[hi] = nk
+                        matched_hb = true
+                        break
+                    }
+                    hi += 1u64
+                }
+                if !matched_hb {
+                    let mi: u64 = 0u64
+                    while mi < 6u64 {
+                        if info.id_hash == h_mod[mi] {
+                            cache.mod_keys[mi] = nk
+                            seen_mod[mi] = true
+                            break
+                        }
+                        mi += 1u64
+                    }
+                }
+            }
+            i += 1u64
+        }
+        start += got
+    }
+
+    if !seen_mod[2u64] {
+        return false
+    }
+    cache.found_mod_keys = true
+
+    // First-run seed: bind `key.clientsort.op.sort` (and any configured `.bcfg` bindings)
+    // into `Options.keyMappings` once so MMB is the live default in Controls -> Key Binds.
+    if !cache.sort_seeded {
+        let already: bool = parse_bool_or(marrow.Save.cfg_get(CFG_KEY_SORT_SEEDED, "false"), false)
+        cache.sort_seeded = true
+        if !already {
+            let pushed: bool = false
+            let si: u32 = 0u32
+            while si < 6u32 {
+                let cur_nk: NativeKey = cache.mod_keys[si.to_u64()]
+                let want_kb: KeyBind = keybind_set_get(cfg.keybinds, si)
+                if seen_mod[si.to_u64()] && cur_nk.sdl_code == 0i32 && want_kb.kind != .Unbound {
+                    if push_single_keybind(si, want_kb) {
+                        cache.mod_keys[si.to_u64()] = keybind_to_native(want_kb)
+                        pushed = true
+                    }
+                }
+                si += 1u32
+            }
+            if pushed {
+                let _ = marrow.InputWrite.keybind_save()
+            }
+            marrow.Save.cfg_set(CFG_KEY_SORT_SEEDED, "true")
+            return false
+        }
+    }
+
+    // Mirror any Controls-screen rebinds back into `cfg.keybinds`.
+    let changed: bool = false
+    let k: u32 = 0u32
+    while k < 6u32 {
+        if seen_mod[k.to_u64()] {
+            let kb: KeyBind = native_to_keybind(cache.mod_keys[k.to_u64()])
+            if keybind_set_get(cfg.keybinds, k) != kb {
+                keybind_set_put(mut cfg.keybinds, k, kb)
+                changed = true
+            }
+        }
+        k += 1u32
+    }
+    changed
+}
+
+/// Pushes all 6 bindings from `ks` into Minecraft's `Options.keyMappings` and saves `options.txt`.
+pub fn push_keybinds_to_host(mut cache: NativeKeyCache, ks: KeybindSet) needs { marrow.InputWrite, marrow.Save } {
+    let any: bool = false
+    let i: u32 = 0u32
+    while i < 6u32 {
+        let kb: KeyBind = keybind_set_get(ks, i)
+        let nk: NativeKey = keybind_to_native(kb)
+        if !cache.found_mod_keys || cache.mod_keys[i.to_u64()] != nk {
+            if push_single_keybind(i, kb) {
+                cache.mod_keys[i.to_u64()] = nk
+                any = true
+            }
+        }
+        i += 1u32
+    }
+    if any {
+        let _ = marrow.InputWrite.keybind_save()
+        cache.sort_seeded = true
+        marrow.Save.cfg_set(CFG_KEY_SORT_SEEDED, "true")
+    }
+}
+
+priv fn push_single_keybind(idx: u32, kb: KeyBind) -> bool needs { marrow.InputWrite } {
+    let nk: NativeKey = keybind_to_native(kb)
+    marrow.InputWrite.keybind_set(kb_name_hash(idx), nk.key_type, nk.sdl_code, 0u16)
+}
+
+/// Converts a `KeyBind` (GLFW space) into a `NativeKey` (SDL3 space).
+@budget(max_heap_allocs: 0)
+pub fn keybind_to_native(kb: KeyBind) -> NativeKey {
+    match kb.kind {
+        .Unbound => native_key_unbound(),
+        .Mouse => {
+            let s: i32 = glfw_to_sdl_button(kb.code)
+            if s >= 1i32 && s <= 32i32 {
+                NativeKey { key_type: marrow.KEY_TYPE_MOUSE, sdl_code: s }
+            } else {
+                native_key_unbound()
+            }
+        },
+        .Keyboard => {
+            let s: i32 = glfw_to_sdl_scancode(kb.code)
+            if s > 0i32 && s <= 512i32 {
+                NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: s }
+            } else {
+                native_key_unbound()
+            }
+        },
+    }
+}
+
+/// Converts a `NativeKey` (SDL3 space) into a `KeyBind` (GLFW space).
+@budget(max_heap_allocs: 0)
+pub fn native_to_keybind(nk: NativeKey) -> KeyBind {
+    if nk.sdl_code <= 0i32 {
+        return keybind_unbound()
+    }
+    if nk.key_type == marrow.KEY_TYPE_MOUSE {
+        let g: i32 = sdl_to_glfw_button(nk.sdl_code)
+        if g >= 0i32 && g <= 7i32 { keybind_mouse(g) } else { keybind_unbound() }
+    } else {
+        let g: i32 = sdl_scancode_to_glfw(nk.sdl_code)
+        if g > 0i32 && g <= 512i32 { keybind_key(g.to_u32()) } else { keybind_unbound() }
+    }
+}
+
+/// Maps GLFW mouse button (`0=L, 1=R, 2=M, 3..31`) to SDL3 (`1=L, 2=M, 3=R, 4..32`).
+@budget(max_heap_allocs: 0)
+pub fn glfw_to_sdl_button(btn: i32) -> i32 {
+    if btn == 0i32 { 1i32 }
+    else if btn == 1i32 { 3i32 }
+    else if btn == 2i32 { 2i32 }
+    else if btn >= 3i32 && btn <= 31i32 { btn + 1i32 }
+    else { -1i32 }
+}
+
+/// Maps SDL3 mouse button (`1=L, 2=M, 3=R, 4..32`) to GLFW (`0=L, 1=R, 2=M, 3..31`).
+@budget(max_heap_allocs: 0)
+pub fn sdl_to_glfw_button(btn: i32) -> i32 {
+    if btn == 2i32 { 2i32 }
+    else if btn == 3i32 { 1i32 }
+    else if btn >= 1i32 && btn <= 32i32 { btn - 1i32 }
+    else { -1i32 }
+}
+
+/// Maps a GLFW keycode to its SDL3 USB scancode (mirrors `InputDpiNormalizer.glfwToSdlScancode`).
+@budget(max_heap_allocs: 0)
+pub fn glfw_to_sdl_scancode(key: i32) -> i32 {
+    if key >= 65i32 && key <= 90i32 { return 4i32 + key - 65i32 }
+    if key >= 49i32 && key <= 57i32 { return 30i32 + key - 49i32 }
+    if key >= 290i32 && key <= 301i32 { return 58i32 + key - 290i32 }
+    if key >= 302i32 && key <= 313i32 { return 104i32 + key - 302i32 }
+    if key >= 321i32 && key <= 329i32 { return 89i32 + key - 321i32 }
+    if key == 48i32 { return 39i32 }
+    if key == 257i32 { return 40i32 }
+    if key == 256i32 { return 41i32 }
+    if key == 259i32 { return 42i32 }
+    if key == 258i32 { return 43i32 }
+    if key == 32i32 { return 44i32 }
+    if key == 45i32 { return 45i32 }
+    if key == 61i32 { return 46i32 }
+    if key == 91i32 { return 47i32 }
+    if key == 93i32 { return 48i32 }
+    if key == 92i32 { return 49i32 }
+    if key == 59i32 { return 51i32 }
+    if key == 39i32 { return 52i32 }
+    if key == 96i32 { return 53i32 }
+    if key == 44i32 { return 54i32 }
+    if key == 46i32 { return 55i32 }
+    if key == 47i32 { return 56i32 }
+    if key == 280i32 { return 57i32 }
+    if key == 260i32 { return 73i32 }
+    if key == 268i32 { return 74i32 }
+    if key == 266i32 { return 75i32 }
+    if key == 261i32 { return 76i32 }
+    if key == 269i32 { return 77i32 }
+    if key == 267i32 { return 78i32 }
+    if key >= 262i32 && key <= 265i32 { return 79i32 + key - 262i32 }
+    if key == 320i32 { return 98i32 }
+    if key == 330i32 { return 99i32 }
+    if key == 341i32 || key == 345i32 { return 224i32 + key - 341i32 }
+    if key == 340i32 || key == 344i32 { return 225i32 + key - 340i32 }
+    if key == 342i32 || key == 343i32 || key == 346i32 || key == 347i32 { return 226i32 + key - 342i32 }
+    -1i32
+}
+
+/// Maps an SDL3 USB scancode to its GLFW keycode (inverse of `glfw_to_sdl_scancode`).
+@budget(max_heap_allocs: 0)
+pub fn sdl_scancode_to_glfw(sc: i32) -> i32 {
+    if sc >= 4i32 && sc <= 29i32 { return 65i32 + sc - 4i32 }
+    if sc >= 30i32 && sc <= 38i32 { return 49i32 + sc - 30i32 }
+    if sc >= 58i32 && sc <= 69i32 { return 290i32 + sc - 58i32 }
+    if sc >= 104i32 && sc <= 115i32 { return 302i32 + sc - 104i32 }
+    if sc >= 89i32 && sc <= 97i32 { return 321i32 + sc - 89i32 }
+    if sc == 39i32 { return 48i32 }
+    if sc == 40i32 { return 257i32 }
+    if sc == 41i32 { return 256i32 }
+    if sc == 42i32 { return 259i32 }
+    if sc == 43i32 { return 258i32 }
+    if sc == 44i32 { return 32i32 }
+    if sc == 45i32 { return 45i32 }
+    if sc == 46i32 { return 61i32 }
+    if sc == 47i32 { return 91i32 }
+    if sc == 48i32 { return 93i32 }
+    if sc == 49i32 { return 92i32 }
+    if sc == 51i32 { return 59i32 }
+    if sc == 52i32 { return 39i32 }
+    if sc == 53i32 { return 96i32 }
+    if sc == 54i32 { return 44i32 }
+    if sc == 55i32 { return 46i32 }
+    if sc == 56i32 { return 47i32 }
+    if sc == 57i32 { return 280i32 }
+    if sc == 73i32 { return 260i32 }
+    if sc == 74i32 { return 268i32 }
+    if sc == 75i32 { return 266i32 }
+    if sc == 76i32 { return 261i32 }
+    if sc == 77i32 { return 269i32 }
+    if sc == 78i32 { return 267i32 }
+    if sc >= 79i32 && sc <= 82i32 { return 262i32 + sc - 79i32 }
+    if sc == 98i32 { return 320i32 }
+    if sc == 99i32 { return 330i32 }
+    if sc == 224i32 { return 341i32 }
+    if sc == 225i32 { return 340i32 }
+    if sc == 226i32 { return 342i32 }
+    if sc == 227i32 { return 343i32 }
+    if sc == 228i32 { return 345i32 }
+    if sc == 229i32 { return 344i32 }
+    if sc == 230i32 { return 346i32 }
+    if sc == 231i32 { return 347i32 }
+    -1i32
+}

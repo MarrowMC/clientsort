@@ -1,0 +1,671 @@
+namespace clientsort
+
+// Unit and `marrow.SimHost` tests covering SDK 0.3.7 live integrations:
+// `TBL_KEYBIND` + `Options.keyMappings` sync, `MenuSlotMetaEx` / `menu_screen_text`
+// / `menu_item_creative_order` / `menu_slot_may_place`, `menu_creative_apply`,
+// live server-side `NetC2s` (`player_menu_*`) + `NetS2c` 2-step `collect` -> `sort`
+// + `useClientFallback`, `HUD_PHASE_CONTAINER_WIDGETS`, `SCREEN_EVENT_OPEN_CONFIG`,
+// `/clientsort reload` `send_player_message`, `play_client_sound`, and live `Data.tag_ids`.
+
+priv fn lt_mk_kb_entry(name: str, key_type: u8, code: i32, is_mod: bool) -> marrow.SimKeybindEntry {
+    let info: marrow.KeybindInfo = marrow.keybind_info_empty()
+    info.id_hash = std.hash.xxh64(name, 0u64)
+    info.category_hash = std.hash.xxh64(KB_CATEGORY_KEY, 0u64)
+    info.key_type = key_type
+    info.key_code = code
+    info.default_key_type = marrow.KEY_TYPE_KEYBOARD
+    info.default_key_code = 0i32
+    info.context = marrow.KEYBIND_CTX_GUI
+    info.flags = (if is_mod { marrow.KEYBIND_FLAG_MOD } else { 0u32 })
+        | (if code <= 0i32 { marrow.KEYBIND_FLAG_UNBOUND } else { 0u32 })
+    marrow.SimKeybindEntry {
+        info
+        def_id_hash: 0u64
+        name_key: name.clone()
+        display_name: name.clone()
+        category_key: KB_CATEGORY_KEY.clone()
+        category_label: "ClientSort".clone()
+        key_name: "".clone()
+        key_label: "".clone()
+        default_key_name: "".clone()
+        default_key_label: "".clone()
+    }
+}
+
+priv fn lt_mk_stack(id: str, count: i64) -> marrow.StackHandle {
+    if count <= 0i64 {
+        return marrow.stack_handle_empty()
+    }
+    marrow.StackHandle {
+        key: resource.key_from_bits(std.hash.xxh64(id, 0u64))
+        amount: count
+        aux_val: 0u64
+    }
+}
+
+priv fn lt_mk_srv_slot(id: str, eq_id: u64, count: u32, grp: u16, cslot: u16, is_p: bool, max_stack: u16) -> marrow.ServerMenuSlot {
+    let s: marrow.ServerMenuSlot = marrow.server_menu_slot_empty()
+    if count > 0u32 {
+        s.item_hash = std.hash.xxh64(id, 0u64)
+        s.eq_id = eq_id
+        s.count = count
+    }
+    s.flags = marrow.MENU_SLOT_FLAG_ACTIVE | marrow.MENU_SLOT_FLAG_MAY_PICKUP
+        | (if is_p { marrow.MENU_SLOT_FLAG_PLAYER_INV } else { 0u32 })
+    s.container_group = grp
+    s.container_slot = cslot
+    s.max_stack = max_stack
+    s.section = if is_p { marrow.MENU_SLOT_SECTION_INVENTORY } else { marrow.MENU_SLOT_SECTION_CONTAINER }
+    s.flags_ex = marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC.to_u8()
+    s
+}
+
+priv fn lt_last_sent(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, ch: str) -> Option<Vec<u8>> {
+    let h: u64 = marrow.channel_hash(ch)
+    std.sync.Shared.with_mutex<marrow.SimState, Option<Vec<u8>>>(s, |mut st: marrow.SimState| {
+        let i: u64 = st.sent.len()
+        while i > 0u64 {
+            i -= 1u64
+            if st.sent[i].channel == h {
+                let cp: Vec<u8> = Vec.with_capacity<u8>(st.sent[i].payload.len())
+                let k: u64 = 0u64
+                while k < st.sent[i].payload.len() {
+                    cp.push(st.sent[i].payload[k])
+                    k += 1u64
+                }
+                return .Some(move cp)
+            }
+        }
+        .None
+    })
+}
+
+priv fn lt_set_alive_player(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32, mode: u8, dead: bool) {
+    let v: marrow.PlayerVitals = marrow.player_vitals_empty()
+    v.health = if dead { 0.0f32 } else { 20.0f32 }
+    v.max_health = 20.0f32
+    v.game_mode = mode
+    v.flags = if dead { marrow.PLAYER_FLAG_DEAD } else { 0u32 }
+    marrow.sim_set_player_vitals(s, pid, .Some(v))
+}
+
+priv fn lt_col_res(raw: [u8]) -> PayloadResult {
+    match decode_collect_result_s2c(raw) {
+        .Some(p) => payload_result_from_code(p.result),
+        .None => .Unknown,
+    }
+}
+
+priv fn lt_op_res(raw: [u8]) -> PayloadResult {
+    match decode_op_result_s2c(raw) {
+        .Some(p) => payload_result_from_code(p.result),
+        .None => .Unknown,
+    }
+}
+
+test "content_keybinds_and_native_sync" {
+    // 1. Declarative MCNT TBL_KEYBIND export produces a valid pack.
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    register_content(mut b)
+    let packed: Result<Vec<u8>, content.ContentError> = b.finish_checked()
+    let .Ok(bytes) = packed else { assert false; return }
+    assert bytes.len() > 0u64
+    let .Ok(view) = content.ContentPackView.open(bytes.view_of()) else { assert false; return }
+    assert view.count(content.TBL_KEYBIND) == 6u32
+
+    // 2. GLFW <-> SDL3 round-trips for buttons and representative keys.
+    let btn: i32 = 0i32
+    while btn <= 7i32 {
+        let sdl: i32 = glfw_to_sdl_button(btn)
+        assert sdl >= 1i32 && sdl_to_glfw_button(sdl) == btn
+        btn += 1i32
+    }
+    assert glfw_to_sdl_button(MOUSE_MIDDLE) == SDL_MOUSE_MIDDLE
+    let keys: [i32; 10] = [65i32, 90i32, 48i32, 49i32, 57i32, 256i32, 262i32, 290i32, 340i32, 341i32]
+    let ki: u64 = 0u64
+    while ki < 10u64 {
+        let sc: i32 = glfw_to_sdl_scancode(keys[ki])
+        assert sc > 0i32 && sdl_scancode_to_glfw(sc) == keys[ki]
+        ki += 1u64
+    }
+
+    // 3. SimHost first-run MMB seed + Controls-screen rebind mirror + rebound vanilla conflicts.
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        let entries: Vec<marrow.SimKeybindEntry> = Vec.new<marrow.SimKeybindEntry>()
+        let i: u32 = 0u32
+        while i < 6u32 {
+            entries.push(lt_mk_kb_entry(kb_name_key(i), marrow.KEY_TYPE_KEYBOARD, 0i32, true))
+            i += 1u32
+        }
+        // Rebind vanilla pickItem to mouse button 4 (SDL 5) and drop to R (GLFW 82 -> SDL 21).
+        entries.push(lt_mk_kb_entry("key.pickItem", marrow.KEY_TYPE_MOUSE, 5i32, false))
+        entries.push(lt_mk_kb_entry("key.drop", marrow.KEY_TYPE_KEYBOARD, glfw_to_sdl_scancode(82i32), false))
+        entries.push(lt_mk_kb_entry("key.hotbar.3", marrow.KEY_TYPE_KEYBOARD, glfw_to_sdl_scancode(71i32), false))
+        marrow.sim_set_keybinds(mut st, move entries)
+    })
+
+    provide { marrow.SimHost(s) } {
+        let cache: NativeKeyCache = native_key_cache_new()
+        let cfg: Config = config_default()
+        let changed: bool = sync_native_keybinds(mut cache, mut cfg)
+        assert !changed
+        assert cache.found_mod_keys && cache.sort_seeded
+        assert marrow.Save.cfg_get(CFG_KEY_SORT_SEEDED, "") == "true"
+        assert cache.mod_keys[2u64] == NativeKey { key_type: marrow.KEY_TYPE_MOUSE, sdl_code: SDL_MOUSE_MIDDLE }
+
+        // MMB no longer conflicts with rebound pickItem; R now conflicts with drop; G with hotbar.
+        let c_mmb: VanillaKeyConflicts = native_vanilla_conflicts(cache, marrow.KEY_TYPE_MOUSE, SDL_MOUSE_MIDDLE)
+        assert !c_mmb.matches_pick_item
+        let c_m4: VanillaKeyConflicts = native_vanilla_conflicts(cache, marrow.KEY_TYPE_MOUSE, 5i32)
+        assert c_m4.matches_pick_item
+        let c_r: VanillaKeyConflicts = native_vanilla_conflicts(cache, marrow.KEY_TYPE_KEYBOARD, glfw_to_sdl_scancode(82i32))
+        assert c_r.matches_drop
+        let c_g: VanillaKeyConflicts = native_vanilla_conflicts(cache, marrow.KEY_TYPE_KEYBOARD, glfw_to_sdl_scancode(71i32))
+        assert c_g.matches_hotbar
+
+        // Simulate user rebinding `key.clientsort.op.transfer` to K (GLFW 75) in Controls.
+        assert marrow.InputWrite.keybind_set(kb_name_hash(5u32), marrow.KEY_TYPE_KEYBOARD, glfw_to_sdl_scancode(75i32), 0u16)
+        let changed2: bool = sync_native_keybinds(mut cache, mut cfg)
+        assert changed2
+        assert cfg.keybinds.transfer == keybind_key(75u32)
+
+        // Push a ConfigScreen edit (edit -> O = 79) back to host.
+        cfg.keybinds.edit = keybind_key(79u32)
+        push_keybinds_to_host(mut cache, cfg.keybinds)
+        assert cache.mod_keys[0u64] == NativeKey { key_type: marrow.KEY_TYPE_KEYBOARD, sdl_code: glfw_to_sdl_scancode(79i32) }
+    }
+}
+
+test "live_menu_meta_ex_creative_order_and_may_place" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.viewport_w = 640i32
+        st.viewport_h = 360i32
+        let mi: marrow.MenuInfo = marrow.menu_info_empty()
+        mi.container_id = 3i32
+        mi.state_id = 7i32
+        mi.slot_count = 4u32
+        mi.player_slot_count = 2u32
+        st.menu_info = .Some(mi)
+
+        let msi: marrow.MenuScreenInfo = marrow.menu_screen_info_empty()
+        msi.screen_gen = 42u64
+        msi.container_id = 3i32
+        msi.left_pos = 200i32
+        msi.top_pos = 80i32
+        msi.image_width = 176i32
+        msi.image_height = 166i32
+        st.menu_screen_info = .Some(msi)
+
+        // Slots 0..1: custom barrel-like container (raw group 1 -> normalized 2); slots 2..3: player (raw group 2 -> normalized 1).
+        st.menu_slots.push(lt_mk_stack("minecraft:leather_helmet", 1i64))
+        st.menu_slots.push(marrow.stack_handle_empty())
+        st.menu_slots.push(lt_mk_stack("minecraft:shulker_box", 1i64))
+        st.menu_slots.push(lt_mk_stack("minecraft:apple", 5i64))
+
+        let i: u64 = 0u64
+        while i < 4u64 {
+            let is_p: bool = i >= 2u64
+            let mm: marrow.MenuSlotMeta = marrow.menu_slot_meta_empty()
+            mm.x = (208i32 + (i % 2u64).to_i32() * 18i32).to_i16()
+            mm.y = (if is_p { 160i16 } else { 100i16 })
+            mm.w = 16u16
+            mm.h = 16u16
+            mm.section = if is_p { marrow.MENU_SLOT_SECTION_INVENTORY } else { marrow.MENU_SLOT_SECTION_CONTAINER }
+            mm.container_slot = if is_p { (9u64 + i - 2u64).to_u16() } else { i.to_u16() }
+            // Leave slot 3 without MENU_SLOT_FLAG_ACTIVE to mirror CreativeModeInventoryScreen$SlotWrapper.
+            mm.flags = (if i == 3u64 { 0u32 } else { marrow.MENU_SLOT_FLAG_ACTIVE }) | marrow.MENU_SLOT_FLAG_MAY_PICKUP
+                | (if is_p { marrow.MENU_SLOT_FLAG_PLAYER_INV } else { 0u32 })
+            mm.max_stack = 64u16
+            mm.stack_max_stack = if i == 0u64 || i == 2u64 { 1u16 } else { 64u16 }
+            mm.eq_id = if i == 1u64 { 0u64 } else { 100u64 + i }
+            st.menu_slot_meta.push(mm)
+            i += 1u64
+        }
+
+        let ex: [marrow.MenuSlotMetaEx; 4] = [
+            marrow.MenuSlotMetaEx {
+                container_group: 1u16, target_menu_index: 0u16, container_slot: 0u16, slot_cap: 64u16,
+                flags_ex: marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC | marrow.MENU_SLOT_EX_DYEABLE | marrow.MENU_SLOT_EX_HAS_DYE,
+                reserved: 0u16, dye_rgb: 0x00FF2244u32,
+            },
+            marrow.MenuSlotMetaEx {
+                container_group: 1u16, target_menu_index: 1u16, container_slot: 1u16, slot_cap: 16u16,
+                flags_ex: marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC,
+                reserved: 0u16, dye_rgb: 0u32,
+            },
+            marrow.MenuSlotMetaEx {
+                container_group: 2u16, target_menu_index: 2u16, container_slot: 9u16, slot_cap: 64u16,
+                flags_ex: marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC,
+                reserved: 0u16, dye_rgb: 0u32,
+            },
+            marrow.MenuSlotMetaEx {
+                container_group: 2u16, target_menu_index: 3u16, container_slot: 10u16, slot_cap: 64u16,
+                flags_ex: marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC,
+                reserved: 0u16, dye_rgb: 0u32,
+            },
+        ]
+        marrow.sim_set_menu_slot_meta_ex(mut st, ex)
+        marrow.sim_set_menu_screen_text(mut st, marrow.MENU_SCREEN_TEXT_PLAYER_INV_TITLE, "Backpack")
+        marrow.sim_set_menu_screen_text(mut st, marrow.MENU_SCREEN_TEXT_SCREEN_CLASS, "net.minecraft.client.gui.screens.inventory.ContainerScreen")
+        marrow.sim_set_menu_screen_text(mut st, marrow.MENU_SCREEN_TEXT_MENU_CLASS, CLS_CHEST_MENU)
+        marrow.sim_set_menu_screen_text(mut st, marrow.MENU_SCREEN_TEXT_CONTAINER_CLASS, "example.CustomCrateBlockEntity")
+        marrow.sim_set_menu_screen_text(mut st, marrow.MENU_SCREEN_TEXT_CONTAINER_SUPERS, CLS_RANDOMIZABLE_BE)
+        let cr: [u32; 4] = [310u32, marrow.CREATIVE_ORDER_ABSENT, 12u32, 88u32]
+        marrow.sim_set_menu_creative_order(mut st, cr)
+        // Deny placing slot 2 (shulker_box) into slot 1 (empty container slot).
+        st.menu_ex.may_place_deny.push((1u32, 2u32))
+    })
+
+    // Also verify cross-namespace bare `typeMatchTags` expansion via `Data.tag_ids`.
+    let sword_h: u64 = std.hash.xxh64("example:ruby_blade", 0u64)
+    let members: [u64; 1] = [sword_h]
+    marrow.sim_add_named_tag(s, marrow.TAG_KIND_ITEM, "customns:enchantable/weapon", members)
+
+    provide { marrow.SimHost(s) } {
+        let cfg: Config = config_default()
+        // Ignore container slot 0 via superclass policy `RandomizableContainerBlockEntity`.
+        let .Some(ri) = find_class_policy_by_key(cfg.class_policies.view_of(), CLS_RANDOMIZABLE_BE) else { assert false; return }
+        sorted_i32_insert(mut cfg.class_policies[ri].ignored_slots, 0i32)
+
+        let raw_ids: RawIdCache = raw_id_cache_new()
+        let ov: OverrideCache = override_cache_new()
+        override_cache_rebuild(mut ov, cfg)
+        override_cache_expand_live_tags(mut ov, cfg)
+        assert ov.tag_hashes.contains(std.hash.xxh64("customns:enchantable/weapon", 0u64))
+
+        let buf: LiveMenuBuf = live_menu_buf_new()
+        assert capture_live_menu(mut buf, cfg, raw_ids, ov, true)
+        assert buf.has_meta_ex
+        assert buf.ident.player_title == "Backpack"
+        assert buf.ident.container_class == "example.CustomCrateBlockEntity"
+        assert buf.container_ancestors.len() == 1u64
+        assert buf.slots[0u64].container_group == 2u16
+        assert buf.slots[2u64].container_group == 1u16
+        assert (buf.slots[0u64].flags & SLOT_F_DYEABLE) != 0u32
+        assert (buf.slots[0u64].flags & SLOT_F_HAS_DYE) != 0u32
+        assert buf.slots[0u64].dye_rgb == 0x00FF2244u32
+        assert (buf.slots[0u64].flags & SLOT_F_POLICY_IGNORED) != 0u32
+        assert buf.slots[0u64].creative_pos == 310i32
+        assert buf.slots[1u64].slot_cap == 16u32
+        assert buf.slots[2u64].creative_pos == 12i32
+        assert buf.slots[3u64].creative_pos == 88i32
+
+        // Transfer player (slots 2,3) -> container (slot 1; slot 0 ignored):
+        // slot 2 is denied by `Ui.menu_slot_may_place`, so only slot 3 (apple) is moved!
+        let sc: EngineScratch = engine_scratch_new()
+        populate_may_place_deny(buf, 2u16, 0i32, .Transfer, cfg, mut sc)
+        assert sc.has_may_place_deny
+        let plan: PlanResult = plan_survival_transfer(buf.screen, buf.slots.view_of()[0u64..4u64], 2u64, 0u64, cfg, mut sc)
+        assert plan.ok && plan.click_count == 2u64
+        assert sc.plan_clicks[0u64].slot == 3i32
+        assert sc.plan_clicks[1u64].slot == 1i32
+    }
+}
+
+test "creative_sort_and_menu_creative_apply" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.menu_ex.creative_open = true
+    })
+
+    let buf: LiveMenuBuf = live_menu_buf_new()
+    buf.screen.screen_gen = 9u64
+    buf.screen.container_id = 0i32
+    buf.screen.flags = SCREEN_F_CREATIVE | SCREEN_F_CREATIVE_INV_TAB | SCREEN_F_PLAYER_CREATIVE
+    buf.ident.player_title = "Inventory".clone()
+    buf.slot_count = 3u64
+
+    // Three unwrapped `SlotWrapper` slots (inventoryMenu 9, 10, 11):
+    // 9: stone x10 (creative_pos 50), 10: apple x2 (creative_pos 5), 11: stone x20 (creative_pos 50).
+    // After collect + sort: 9 <- apple x2 (src 10), 10 <- stone x30 (src 9), 11 <- empty (src 11, count 0).
+    let ids: [str; 3] = ["minecraft:stone", "minecraft:apple", "minecraft:stone"]
+    let cnts: [u32; 3] = [10u32, 2u32, 20u32]
+    let cpos: [i32; 3] = [50i32, 5i32, 50i32]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let sl: SlotSnapshot = slot_snapshot_empty()
+        sl.menu_index = i.to_u16()
+        sl.target_menu_index = (9u64 + i).to_u16()
+        sl.container_slot = (9u64 + i).to_u16()
+        sl.container_group = 1u16
+        sl.section = SECTION_INVENTORY
+        sl.flags = SLOT_F_PLAYER_INV | SLOT_F_MAY_PICKUP | SLOT_F_MAY_PLACE_GENERIC | SLOT_F_WRAPPED
+        sl.item_hash = std.hash.xxh64(ids[i], 0u64)
+        sl.eq_id = sl.item_hash
+        sl.count = cnts[i]
+        sl.max_stack = 64u32
+        sl.stack_max_stack = 64u32
+        sl.slot_cap = 64u32
+        sl.creative_pos = cpos[i]
+        buf.slots[i] = sl
+        i += 1u64
+    }
+
+    // Verify `creative_inv_menu_slot` skips `-9` when `SLOT_F_WRAPPED` is set.
+    let non_inv: ScreenSnapshot = buf.screen
+    non_inv.flags = SCREEN_F_CREATIVE
+    assert creative_inv_menu_slot(non_inv, buf.slots[0u64]) == 9u16
+    let raw_hb: SlotSnapshot = buf.slots[0u64]
+    raw_hb.flags = raw_hb.flags & (~SLOT_F_WRAPPED)
+    raw_hb.target_menu_index = 45u16
+    assert creative_inv_menu_slot(non_inv, raw_hb) == 36u16
+
+    provide { marrow.SimHost(s) } {
+        let cfg: Config = config_default()
+        cfg.play_sound_sort = true
+        let sc: EngineScratch = engine_scratch_new()
+        let snd: SoundTracker = sound_tracker_new()
+        let sh: u64 = std.hash.xxh64(INTERACTION_SOUND_DEFAULT, 0u64)
+        assert live_trigger_creative_sort(buf, 0u16, .Creative, cfg, mut sc, mut snd, sh, 1000u64)
+    }
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        assert st.menu_ex.creative_applied.len() == 3u64
+        assert st.menu_ex.creative_applied[0u64] == marrow.CreativeSlotOp { src_inv_slot: 10u16, dst_inv_slot: 9u16, count: 2u16 }
+        assert st.menu_ex.creative_applied[1u64] == marrow.CreativeSlotOp { src_inv_slot: 9u16, dst_inv_slot: 10u16, count: 30u16 }
+        assert st.menu_ex.creative_applied[2u64] == marrow.CreativeSlotOp { src_inv_slot: 11u16, dst_inv_slot: 11u16, count: 0u16 }
+    })
+}
+
+test "live_server_net_c2s_and_s2c_two_step_and_rejections" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let pid: u32 = 11u32
+    let _ = marrow.sim_add_player(s, pid, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    lt_set_alive_player(s, pid, marrow.GAME_MODE_SURVIVAL, false)
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        let slots: Vec<marrow.ServerMenuSlot> = Vec.new<marrow.ServerMenuSlot>()
+        // Container (grp 1): 0=stone x20, 1=apple x4, 2=stone x30, 3=empty
+        slots.push(lt_mk_srv_slot("minecraft:stone", 1u64, 20u32, 1u16, 0u16, false, 64u16))
+        slots.push(lt_mk_srv_slot("minecraft:apple", 2u64, 4u32, 1u16, 1u16, false, 64u16))
+        slots.push(lt_mk_srv_slot("minecraft:stone", 1u64, 30u32, 1u16, 2u16, false, 64u16))
+        slots.push(lt_mk_srv_slot("", 0u64, 0u32, 1u16, 3u16, false, 64u16))
+        // Player (grp 2): 4=apple x10, 5=diamond x1
+        slots.push(lt_mk_srv_slot("minecraft:apple", 2u64, 10u32, 2u16, 9u16, true, 64u16))
+        slots.push(lt_mk_srv_slot("minecraft:diamond", 3u64, 1u32, 2u16, 10u16, true, 64u16))
+        // Result slot (grp 3): 6=forbidden
+        let res_s: marrow.ServerMenuSlot = lt_mk_srv_slot("", 0u64, 0u32, 3u16, 0u16, false, 64u16)
+        res_s.flags = res_s.flags | marrow.MENU_SLOT_FLAG_RESULT
+        res_s.section = marrow.MENU_SLOT_SECTION_RESULT
+        slots.push(res_s)
+
+        marrow.sim_set_server_menu(mut st, marrow.SimServerMenu {
+            player_id: pid
+            player_can_mutate: true
+            info: marrow.ServerMenuInfo {
+                container_id: 5i32
+                state_id: 1i32
+                slot_count: 7u32
+                flags: marrow.SERVER_MENU_FLAG_STILL_VALID
+                menu_type_hash: std.hash.xxh64("minecraft:generic_9x3", 0u64)
+            }
+            texts: [CLS_CHEST_MENU.clone(), "net.minecraft.world.level.block.entity.ChestBlockEntity".clone(), CLS_RANDOMIZABLE_BE.clone()]
+            slots: move slots
+            may_place_deny: Vec.new<(u16, u16)>()
+        })
+    })
+
+    provide { marrow.SimHost(s) } {
+        on_init()
+
+        // 1. Handshake advertises accel_ready = true.
+        let hc: [u8; 4] = encode_hello_c2s(NET_PROTOCOL_VERSION)
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_HELLO_C2S), pid, hc)
+        on_net_c2s()
+        let .Some(hs_raw) = lt_last_sent(s, CH_HELLO_S2C) else { assert false; return }
+        assert decode_hello_s2c(hs_raw.view_of()) == .Some(HelloS2c { version: NET_PROTOCOL_VERSION, accel_ready: true })
+
+        // 2. Reject wildcard container_id = -1, OOB, cross-container sort, overlapping src/dst, and RESULT slot.
+        let ids_ok: [i32; 4] = [0i32, 1i32, 2i32, 3i32]
+        let .Some(p_wc) = encode_collect_c2s(-1i32, ids_ok, "wc") else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_COLLECT_C2S), pid, p_wc.view_of())
+        on_net_c2s()
+        let .Some(r_wc) = lt_last_sent(s, CH_COLLECT_RESULT_S2C) else { assert false; return }
+        assert lt_col_res(r_wc.view_of()) == .InvalidData
+
+        let cross: [i32; 4] = [0i32, 4i32, 4i32, 0i32]
+        let .Some(p_cr) = encode_sort_c2s(5i32, cross) else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_SORT_C2S), pid, p_cr.view_of())
+        on_net_c2s()
+        let .Some(r_cr) = lt_last_sent(s, CH_SORT_RESULT_S2C) else { assert false; return }
+        assert lt_op_res(r_cr.view_of()) == .InvalidData
+
+        let ov_s: [i32; 2] = [0i32, 1i32]
+        let ov_d: [i32; 2] = [1i32, 2i32]
+        let .Some(p_ov) = encode_directional_c2s(5i32, ov_s, ov_d, false) else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_TRANSFER_C2S), pid, p_ov.view_of())
+        on_net_c2s()
+        let .Some(r_ov) = lt_last_sent(s, CH_TRANSFER_RESULT_S2C) else { assert false; return }
+        assert lt_op_res(r_ov.view_of()) == .InvalidData
+
+        let bad_res: [i32; 1] = [6i32]
+        let .Some(p_br) = encode_collect_c2s(5i32, bad_res, "br") else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_COLLECT_C2S), pid, p_br.view_of())
+        on_net_c2s()
+        let .Some(r_br) = lt_last_sent(s, CH_COLLECT_RESULT_S2C) else { assert false; return }
+        assert lt_col_res(r_br.view_of()) == .InvalidData
+
+        // 3. Reject spectator & dead player.
+        lt_set_alive_player(s, pid, marrow.GAME_MODE_SPECTATOR, false)
+        let .Some(p_sp) = encode_collect_c2s(5i32, ids_ok, "sp") else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_COLLECT_C2S), pid, p_sp.view_of())
+        on_net_c2s()
+        let .Some(r_sp) = lt_last_sent(s, CH_COLLECT_RESULT_S2C) else { assert false; return }
+        assert lt_col_res(r_sp.view_of()) == .UnsupportedOp
+
+        lt_set_alive_player(s, pid, marrow.GAME_MODE_SURVIVAL, true)
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_COLLECT_C2S), pid, p_sp.view_of())
+        on_net_c2s()
+        let .Some(r_dd) = lt_last_sent(s, CH_COLLECT_RESULT_S2C) else { assert false; return }
+        assert lt_col_res(r_dd.view_of()) == .InvalidData
+        lt_set_alive_player(s, pid, marrow.GAME_MODE_SURVIVAL, false)
+
+        // 4. Valid collect merges stone 20 + 30 -> 50 in slot 0, slot 2 becomes empty.
+        let .Some(p_col) = encode_collect_c2s(5i32, ids_ok, "c1") else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_COLLECT_C2S), pid, p_col.view_of())
+        on_net_c2s()
+        let .Some(r_col) = lt_last_sent(s, CH_COLLECT_RESULT_S2C) else { assert false; return }
+        let .Some(dc) = decode_collect_result_s2c(r_col.view_of()) else { assert false; return }
+        assert payload_result_from_code(dc.result) == .Success && dc.id == "c1"
+
+        // 5. Valid sort swaps slot 0 (stone x50) and slot 1 (apple x4).
+        let swap: [i32; 4] = [1i32, 0i32, 0i32, 1i32]
+        let .Some(p_srt) = encode_sort_c2s(5i32, swap) else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_SORT_C2S), pid, p_srt.view_of())
+        on_net_c2s()
+        let .Some(r_srt) = lt_last_sent(s, CH_SORT_RESULT_S2C) else { assert false; return }
+        assert lt_op_res(r_srt.view_of()) == .Success
+
+        // 6. Valid stack_fill moves apple x10 (slot 4) into slot 0 (now 14), leaves diamond (slot 5) in player inv.
+        let p_src: [i32; 2] = [4i32, 5i32]
+        let .Some(p_sf) = encode_directional_c2s(5i32, p_src, ids_ok, true) else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_STACK_FILL_C2S), pid, p_sf.view_of())
+        on_net_c2s()
+        let .Some(r_sf) = lt_last_sent(s, CH_STACK_FILL_RESULT_S2C) else { assert false; return }
+        assert lt_op_res(r_sf.view_of()) == .Success
+
+        let snap: [marrow.ServerMenuSlot; 7] = [marrow.server_menu_slot_empty(); 7]
+        assert marrow.WorldRead.player_menu_slots(pid, 5i32, mut snap) == 7u32
+        assert snap[0u64].eq_id == 2u64 && snap[0u64].count == 14u32
+        assert snap[1u64].eq_id == 1u64 && snap[1u64].count == 50u32
+        assert snap[2u64].count == 0u32
+        assert snap[4u64].count == 0u32
+        assert snap[5u64].eq_id == 3u64 && snap[5u64].count == 1u32
+
+        // 7. Valid transfer moves diamond x1 (slot 5) into empty container slot 2.
+        let .Some(p_tr) = encode_directional_c2s(5i32, p_src, ids_ok, true) else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_TRANSFER_C2S), pid, p_tr.view_of())
+        on_net_c2s()
+        assert marrow.WorldRead.player_menu_slots(pid, 5i32, mut snap) == 7u32
+        assert snap[2u64].eq_id == 3u64 && snap[2u64].count == 1u32
+        assert snap[5u64].count == 0u32
+
+        // 8. Client S2C latches `deferred_sort` with `state:<id>` hint and `deferred_fallback` when enabled.
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_HELLO_S2C), 0u32, hs_raw.view_of())
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            sl[0u64].last_screen_gen = 77u64
+            sl[0u64].last_container_id = 5i32
+            sl[0u64].config.use_client_fallback = true
+            let rid: str = client_net_begin_collect(mut sl[0u64].client_net, 77u64, 5i32, 0u16, .Alphabet)
+            let .Some(ok_cr) = encode_collect_result_s2c(.Success, "state:19", rid) else { assert false; return }
+            marrow.sim_push_packet(s, marrow.channel_hash(CH_COLLECT_RESULT_S2C), 0u32, ok_cr.view_of())
+            sl[0u64].client_net.pending_fill = .Some(QueuedOp {
+                op: .StackFill, origin_slot: 4u16, other_slot: 0u16, sort_order: .Creative, screen_gen: 77u64, container_id: 5i32,
+            })
+            let fail_sf: Vec<u8> = encode_op_result_s2c(.UnsupportedOp, "denied")
+            marrow.sim_push_packet(s, marrow.channel_hash(CH_STACK_FILL_RESULT_S2C), 0u32, fail_sf.view_of())
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        }
+        on_net_s2c()
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            assert sl[0u64].client_net.server_accel_ready
+            assert sl[0u64].deferred_sort.is_some()
+            assert sl[0u64].deferred_sort_state_id == 19i32
+            assert sl[0u64].deferred_fallback.is_some()
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        }
+
+        // 9. `MENU_OP_ERR_MISMATCH` auto-blacklists on dedicated server when enabled.
+        let scfg: ServerConfig = server_config_default()
+        scfg.validation_active_server = true
+        let (mr, _mm): (PayloadResult, str) = map_server_menu_rc(
+            marrow.MENU_OP_ERR_MISMATCH, mut scfg, "example.QuirkyChest", .Transfer, true, true, 12345u64,
+        )
+        assert mr == .InconsistentState
+        let no_anc: [str; 0] = []
+        assert !server_policy_allows(scfg.class_policies.view_of(), "example.QuirkyChest", no_anc, .Transfer)
+        assert server_policy_allows(scfg.class_policies.view_of(), "example.QuirkyChest", no_anc, .Sort)
+
+        on_shutdown()
+    }
+}
+
+test "hud_phase_screen_lifecycle_and_reload_message" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.viewport_w = 640i32
+        st.viewport_h = 360i32
+        let mi: marrow.MenuInfo = marrow.menu_info_empty()
+        mi.container_id = 2i32
+        mi.menu_type_hash = std.hash.xxh64("minecraft:generic_9x3", 0u64)
+        mi.slot_count = 2u32
+        mi.player_slot_count = 1u32
+        st.menu_info = .Some(mi)
+        let msi: marrow.MenuScreenInfo = marrow.menu_screen_info_empty()
+        msi.screen_gen = 101u64
+        msi.container_id = 2i32
+        msi.left_pos = 232i32
+        msi.top_pos = 97i32
+        msi.image_width = 176i32
+        msi.image_height = 166i32
+        st.menu_screen_info = .Some(msi)
+        st.menu_slots.push(lt_mk_stack("minecraft:apple", 1i64))
+        st.menu_slots.push(lt_mk_stack("minecraft:stone", 1i64))
+        let m0: marrow.MenuSlotMeta = marrow.menu_slot_meta_empty()
+        m0.x = 240i16; m0.y = 115i16; m0.w = 16u16; m0.h = 16u16
+        m0.section = marrow.MENU_SLOT_SECTION_CONTAINER; m0.container_slot = 0u16
+        m0.flags = marrow.MENU_SLOT_FLAG_ACTIVE | marrow.MENU_SLOT_FLAG_MAY_PICKUP
+        m0.max_stack = 64u16; m0.stack_max_stack = 64u16; m0.eq_id = 1u64
+        let m1: marrow.MenuSlotMeta = m0
+        m1.y = 181i16; m1.section = marrow.MENU_SLOT_SECTION_INVENTORY; m1.container_slot = 9u16
+        m1.flags = m0.flags | marrow.MENU_SLOT_FLAG_PLAYER_INV; m1.eq_id = 2u64
+        st.menu_slot_meta.push(m0)
+        st.menu_slot_meta.push(m1)
+    })
+
+    provide { marrow.SimHost(s) } {
+        on_init()
+
+        // Unrelated HUD phase is ignored; HUD_PHASE_CONTAINER_WIDGETS sets `hud_phase_seen_gen`.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.hud_phase_ctx = .Some(marrow.hud_phase_context_empty(marrow.HUD_PHASE_POST_HUD))
+        })
+        on_hud_phase()
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            assert sl[0u64].hud_phase_seen_gen == 0u64
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        }
+
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.hud_phase_ctx = .Some(marrow.hud_phase_context_empty(marrow.HUD_PHASE_CONTAINER_WIDGETS))
+        })
+        on_hud_phase()
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            assert sl[0u64].hud_phase_seen_gen == 101u64
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        }
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.sprite_draws.len() > 0u64 || st.hud_phase_draws.len() > 0u64
+            st.hud_phase_ctx = .None
+            st.sprite_draws.clear()
+        })
+
+        // Subsequent `on_hud_2d` on the same `screen_gen` skips duplicate sprite draws.
+        on_hud_2d()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.sprite_draws.len() == 0u64
+        })
+
+        // `SCREEN_EVENT_OPEN_CONFIG` ignores another mod, opens ours over a menu.
+        marrow.sim_set_gui_screen(s, true, 0x4D4Du32)
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.screen_meta.vanilla_parent_screen = marrow.SCREEN_KIND_PAUSE
+            st.screen_meta.current_screen_event = .Some(marrow.ScreenLifecycleEvent {
+                kind: marrow.SCREEN_EVENT_OPEN_CONFIG, screen_kind: marrow.SCREEN_KIND_OTHER,
+                flags: 0u32, width: 0u16, height: 0u16, class_hash: 0u64, parent_class_hash: 0u64,
+                target_mod_hash: std.hash.xxh64("othermod", 0u64),
+            })
+        })
+        on_screen_lifecycle()
+        assert marrow.Ui.gui_screen_id() != CONFIG_SCREEN_ID.to_u32()
+
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.screen_meta.current_screen_event = .Some(marrow.ScreenLifecycleEvent {
+                kind: marrow.SCREEN_EVENT_OPEN_CONFIG, screen_kind: marrow.SCREEN_KIND_OTHER,
+                flags: 0u32, width: 0u16, height: 0u16, class_hash: 0u64, parent_class_hash: 0u64,
+                target_mod_hash: std.hash.xxh64(MOD_ID, 0u64),
+            })
+        })
+        on_screen_lifecycle()
+        assert marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+
+        // `/clientsort reload` emits `WorldWrite.send_player_message` on both deny and allow.
+        let _ = marrow.sim_add_player(s, 9u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+        marrow.sim_set_command_text(s, "clientsort reload")
+        let ev: marrow.EventContext = marrow.event_context_empty()
+        ev.player_id = 9u32
+        ev.flags = 1u32
+        marrow.sim_set_event_context(s, ev)
+        on_command_exec()
+        ev.flags = 2u32
+        marrow.sim_set_event_context(s, ev)
+        on_command_exec()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.player_ops.messages.len() == 2u64
+            assert st.player_ops.messages[0u64].player_id == 9u32
+            assert st.player_ops.messages[1u64].text.contains("reloaded")
+        })
+
+        // `emit_sound_cue` rejects invalid/zero cues and accepts valid cues.
+        assert !emit_sound_cue(SoundCue { sound_hash: 0u64, voice_id: 0u64, volume: 0.2f32, pitch: 1.0f32 })
+        assert emit_sound_cue(SoundCue {
+            sound_hash: std.hash.xxh64(INTERACTION_SOUND_DEFAULT, 0u64),
+            voice_id: 0u64, volume: 0.2f32, pitch: 1.25f32,
+        })
+
+        on_shutdown()
+    }
+}

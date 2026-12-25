@@ -108,6 +108,8 @@ pub const SLOT_F_DYEABLE: u32 = 1u32 << 16u32
 pub const SLOT_F_HAS_DYE: u32 = 1u32 << 17u32
 /// `SlotSnapshot.flags`: slot's `container_slot` is listed in its active `ClassPolicy.ignored_slots`.
 pub const SLOT_F_POLICY_IGNORED: u32 = 1u32 << 18u32
+/// `SlotSnapshot.flags`: slot is a `CreativeModeInventoryScreen$SlotWrapper` already unwrapped to `target_menu_index`.
+pub const SLOT_F_WRAPPED: u32 = 1u32 << 19u32
 
 /// `SlotSnapshot.flags` bits that always belong to the item stack rather than the slot itself.
 pub const SLOT_ITEM_FLAG_MASK: u32 = SLOT_F_IS_BUNDLE

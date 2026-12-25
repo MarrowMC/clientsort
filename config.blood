@@ -942,6 +942,86 @@ pub fn override_cache_rebuild(mut cache: OverrideCache, cfg: Config) {
     }
 }
 
+/// Expands bare (un-namespaced) `cfg.type_match_tags` entries across all live item tag
+/// namespaces using `marrow.Data.tag_ids(TAG_KIND_ITEM)` (matches upstream `tag.location().getPath()`).
+pub fn override_cache_expand_live_tags(mut cache: OverrideCache, cfg: Config) needs { marrow.Data } {
+    if cfg.type_match_tags.is_empty() {
+        return
+    }
+    let has_bare: bool = false
+    let i: u64 = 0u64
+    while i < cfg.type_match_tags.len() {
+        let t: str = cfg.type_match_tags[i].trim()
+        if !t.is_empty() && !t.contains(":") {
+            has_bare = true
+            break
+        }
+        i += 1u64
+    }
+    if !has_bare {
+        return
+    }
+    let empty: [u8; 0] = []
+    let total: i64 = marrow.Data.tag_ids(marrow.TAG_KIND_ITEM, mut empty)
+    if total <= 0i64 || total > 2_097_152i64 {
+        return
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    let got: i64 = marrow.Data.tag_ids(marrow.TAG_KIND_ITEM, mut buf.view_of_mut())
+    if got != total {
+        return
+    }
+    let raw: [u8] = buf.view_of()
+    let n: u64 = raw.len()
+    let start: u64 = 0u64
+    let p: u64 = 0u64
+    while p <= n {
+        if p == n || raw[p] == '\n' {
+            let end: u64 = if p > start && raw[p - 1u64] == '\r' { p - 1u64 } else { p }
+            if end > start {
+                let colon: u64 = start
+                while colon < end && raw[colon] != ':' {
+                    colon += 1u64
+                }
+                if colon + 1u64 < end {
+                    let path_sl: [u8] = raw[(colon + 1u64)..end]
+                    let ti: u64 = 0u64
+                    while ti < cfg.type_match_tags.len() {
+                        let want_raw: str = cfg.type_match_tags[ti].trim()
+                        let want: str = if want_raw.starts_with("#") { want_raw[1u64..want_raw.len()].clone() } else { want_raw }
+                        let wb: [u8] = want
+                        if !want.contains(":") && bytes_eq_exact(path_sl, wb) {
+                            let h: u64 = std.hash.xxh64(raw[start..end], 0u64)
+                            if !cache.tag_hashes.contains(h) && cache.tag_hashes.len() < 4096u64 {
+                                cache.tag_hashes.push(h)
+                            }
+                            break
+                        }
+                        ti += 1u64
+                    }
+                }
+            }
+            start = p + 1u64
+        }
+        p += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bytes_eq_exact(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
 /// Returns the first index of `item_hash` in `hashes`, or `ORDER_ABSENT` if absent.
 @budget(max_heap_allocs: 0)
 pub fn override_rank(hashes: [u64], item_hash: u64) -> i32 {
