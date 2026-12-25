@@ -1,0 +1,458 @@
+namespace clientsort
+
+// Cached localized UI strings loaded from `marrow.Assets.localize` with exact
+// upstream `assets/clientsort/lang/en_us.json` fallbacks.
+
+/// Cached localized labels for trigger buttons, editor overlays, and `ConfigScreen`.
+pub struct Labels {
+    /// Mod display name (`clientsort.name`).
+    pub name: str
+    /// Tab labels (7 categories matching `ClothScreenProvider`).
+    pub tab_general: str
+    /// Sorting tab label.
+    pub tab_sorting: str
+    /// Matching tab label.
+    pub tab_matching: str
+    /// Sounds tab label.
+    pub tab_sounds: str
+    /// Keybinds tab label.
+    pub tab_keybinds: str
+    /// Buttons tab label.
+    pub tab_buttons: str
+    /// Policies tab label.
+    pub tab_policies: str
+    /// Operation label: Sort.
+    pub op_sort: str
+    /// Operation label: Fill Stacks.
+    pub op_stack_fill: str
+    /// Operation label: Restock (Match Transfer).
+    pub op_match_transfer: str
+    /// Operation label: Transfer.
+    pub op_transfer: str
+    /// Keybind label: Open Editor.
+    pub key_edit: str
+    /// Keybind label: Cancel Auto Operation.
+    pub key_cancel_auto: str
+    /// Sort order label: None.
+    pub order_none: str
+    /// Sort order label: Alphabet.
+    pub order_alphabet: str
+    /// Sort order label: Creative.
+    pub order_creative: str
+    /// Sort order label: Quantity.
+    pub order_quantity: str
+    /// Sort order label: Raw ID.
+    pub order_raw_id: str
+    /// Hotbar scope label: Hotbar.
+    pub hs_hotbar: str
+    /// Hotbar scope label: Inventory.
+    pub hs_inventory: str
+    /// Hotbar scope label: None.
+    pub hs_none: str
+    /// Extra slot scope label: Extra.
+    pub es_extra: str
+    /// Extra slot scope label: Hotbar.
+    pub es_hotbar: str
+    /// Extra slot scope label: Inventory.
+    pub es_inventory: str
+    /// Extra slot scope label: None.
+    pub es_none: str
+    /// General option labels.
+    pub interaction_interval: str
+    /// General: Use Server Acceleration.
+    pub use_server_accel: str
+    /// General: Use Client Fallback.
+    pub use_client_fallback: str
+    /// General: Optimize Creative Sorting.
+    pub optimize_creative: str
+    /// General: Auto Op Delay (Player).
+    pub auto_delay_player: str
+    /// General: Auto Op Delay (Container).
+    pub auto_delay_container: str
+    /// General: Hotbar Scope.
+    pub hotbar_scope: str
+    /// General: Extra Slot Scope.
+    pub extra_slot_scope: str
+    /// General: Bundles use Right Click.
+    pub bundles_rmb: str
+    /// General: Transfer Reverse Order.
+    pub transfer_reverse: str
+    /// General: Show Debug Info.
+    pub show_debug: str
+    /// Sorting option labels.
+    pub sort_order: str
+    /// Sorting: Shift Sort Order.
+    pub shift_sort_order: str
+    /// Sorting: Ctrl Sort Order.
+    pub ctrl_sort_order: str
+    /// Sorting: Alt Sort Order.
+    pub alt_sort_order: str
+    /// Sorting: Use Start Overrides.
+    pub use_start_overrides: str
+    /// Sorting: Start Items.
+    pub start_items: str
+    /// Sorting: Use End Overrides.
+    pub use_end_overrides: str
+    /// Sorting: End Items.
+    pub end_items: str
+    /// Matching: Always Match by Type.
+    pub always_match_type: str
+    /// Matching: Type Match Tags.
+    pub type_match_tags: str
+    /// Sounds: Play Sorting Sounds.
+    pub play_sound_sort: str
+    /// Sounds: Play Other Sounds.
+    pub play_sound_other: str
+    /// Sounds: Interaction Sound.
+    pub interaction_sound: str
+    /// Sounds: Sound Interval.
+    pub sound_interval: str
+    /// Sounds: Minimum Pitch.
+    pub sound_pitch_min: str
+    /// Sounds: Maximum Pitch.
+    pub sound_pitch_max: str
+    /// Sounds: Volume.
+    pub sound_volume: str
+    /// Sounds: Allow Overlap.
+    pub allow_sound_overlap: str
+    /// Buttons: Show Buttons.
+    pub show_buttons: str
+    /// Buttons: Show Button Tooltips.
+    pub show_button_tooltips: str
+    /// Buttons: Anchor Left Side.
+    pub anchor_left: str
+    /// Buttons: Justify Top/Left.
+    pub justify_top_left: str
+    /// Buttons: Arrange Buttons Horizontally.
+    pub buttons_horizontal: str
+    /// Buttons: Dark Mode Sprites (mirrors `resourcepack.clientsort.dark-mode`).
+    pub dark_mode: str
+    /// Buttons: First Button Operation.
+    pub first_btn_op: str
+    /// Buttons: Second Button Operation.
+    pub second_btn_op: str
+    /// Buttons: Third Button Operation.
+    pub third_btn_op: str
+    /// Buttons: Fourth Button Operation.
+    pub fourth_btn_op: str
+    /// Buttons: Offset X.
+    pub offset_x: str
+    /// Buttons: Offset Y.
+    pub offset_y: str
+    /// Policies: Class Policies.
+    pub class_policies: str
+    /// Policies: Screen Class Blacklist.
+    pub screen_blacklist: str
+    /// Editor: group selector title.
+    pub title_selector: str
+    /// Editor: position editor title.
+    pub title_editor: str
+    /// Editor: Buttons.
+    pub ed_buttons: str
+    /// Editor: Enabled.
+    pub ed_enabled: str
+    /// Editor: Disabled.
+    pub ed_disabled: str
+    /// Editor: Instructions.
+    pub ed_instructions: str
+    /// Editor: Copy Policy Key.
+    pub ed_copy_key: str
+    /// Editor: Split on Class.
+    pub ed_split_class: str
+    /// Editor: Split on Title.
+    pub ed_split_title: str
+    /// Editor: Offset.
+    pub ed_offset: str
+    /// Editor: Edge.
+    pub ed_edge: str
+    /// Editor: Slot.
+    pub ed_slot: str
+    /// Editor: Move to Default.
+    pub ed_move_default: str
+    /// Editor: Save as Default.
+    pub ed_save_default: str
+    /// Editor: Auto.
+    pub ed_auto: str
+    /// Editor: None.
+    pub ed_auto_none: str
+    /// Editor: Toggle Visibility.
+    pub ed_toggle_vis: str
+    /// Editor: Toggle Ignoring.
+    pub ed_toggle_ignore: str
+    /// Editor: Undo Changes.
+    pub ed_undo: str
+    /// Editor: Reselect.
+    pub ed_reselect: str
+    /// Editor: Open Config.
+    pub ed_open_config: str
+    /// Editor: Not set.
+    pub ed_unset: str
+    /// Message: Check game logs for more info.
+    pub msg_check_logs: str
+    /// PayloadResult: success.
+    pub pr_success: str
+    /// PayloadResult: unknown.
+    pub pr_unknown: str
+    /// PayloadResult: failure.
+    pub pr_failure: str
+    /// PayloadResult: unsupportedOp.
+    pub pr_unsupported: str
+    /// PayloadResult: invalidData.
+    pub pr_invalid_data: str
+    /// PayloadResult: inconsistentState.
+    pub pr_inconsistent: str
+    /// Error: invalid identifier.
+    pub err_ident: str
+    /// Error: duplicate trigger button.
+    pub err_dup_btn: str
+}
+
+/// Returns built-in `en_us` fallback `Labels`.
+pub fn labels_default() -> Labels {
+    Labels {
+        name: "ClientSort"
+        tab_general: "General"
+        tab_sorting: "Sorting"
+        tab_matching: "Matching"
+        tab_sounds: "Sounds"
+        tab_keybinds: "Keybinds"
+        tab_buttons: "Buttons"
+        tab_policies: "Policies"
+        op_sort: "Sort"
+        op_stack_fill: "Fill Stacks"
+        op_match_transfer: "Restock"
+        op_transfer: "Transfer"
+        key_edit: "Open Editor"
+        key_cancel_auto: "Cancel Auto Operation"
+        order_none: "None"
+        order_alphabet: "Alphabet"
+        order_creative: "Creative"
+        order_quantity: "Quantity"
+        order_raw_id: "Raw ID"
+        hs_hotbar: "Hotbar"
+        hs_inventory: "Inventory"
+        hs_none: "None"
+        es_extra: "Extra"
+        es_hotbar: "Hotbar"
+        es_inventory: "Inventory"
+        es_none: "None"
+        interaction_interval: "Interaction Interval"
+        use_server_accel: "Use Server Acceleration"
+        use_client_fallback: "Use Client Fallback"
+        optimize_creative: "Optimize Creative Sorting"
+        auto_delay_player: "Auto Op Delay (Player)"
+        auto_delay_container: "Auto Op Delay (Container)"
+        hotbar_scope: "Hotbar Scope"
+        extra_slot_scope: "Extra Slot Scope"
+        bundles_rmb: "Bundles use Right Click"
+        transfer_reverse: "Transfer Reverse Order"
+        show_debug: "Show Debug Info"
+        sort_order: "Default Sort Order"
+        shift_sort_order: "Shift Sort Order"
+        ctrl_sort_order: "Ctrl Sort Order"
+        alt_sort_order: "Alt Sort Order"
+        use_start_overrides: "Use Start Overrides"
+        start_items: "Start Items"
+        use_end_overrides: "Use End Overrides"
+        end_items: "End Items"
+        always_match_type: "Always Match by Type"
+        type_match_tags: "Type Match Tags"
+        play_sound_sort: "Play Sorting Sounds"
+        play_sound_other: "Play Other Sounds"
+        interaction_sound: "Interaction Sound"
+        sound_interval: "Sound Interval"
+        sound_pitch_min: "Minimum Pitch"
+        sound_pitch_max: "Maximum Pitch"
+        sound_volume: "Volume"
+        allow_sound_overlap: "Allow Overlap"
+        show_buttons: "Show Buttons"
+        show_button_tooltips: "Show Button Tooltips"
+        anchor_left: "Anchor Left Side"
+        justify_top_left: "Justify Top/Left"
+        buttons_horizontal: "Horizontal Layout"
+        dark_mode: "Dark Mode Buttons"
+        first_btn_op: "1st Button"
+        second_btn_op: "2nd Button"
+        third_btn_op: "3rd Button"
+        fourth_btn_op: "4th Button"
+        offset_x: "Offset X"
+        offset_y: "Offset Y"
+        class_policies: "Class Policies"
+        screen_blacklist: "Screen Blacklist"
+        title_selector: "ClientSort Editor - Select a Widget to Edit"
+        title_editor: "ClientSort Editor"
+        ed_buttons: "Buttons"
+        ed_enabled: "Enabled"
+        ed_disabled: "Disabled"
+        ed_instructions: "Instructions"
+        ed_copy_key: "Copy Policy Key"
+        ed_split_class: "Split on Class"
+        ed_split_title: "Split on Title"
+        ed_offset: "Offset"
+        ed_edge: "Edge"
+        ed_slot: "Slot"
+        ed_move_default: "Move to Default"
+        ed_save_default: "Save as Default"
+        ed_auto: "Auto"
+        ed_auto_none: "None"
+        ed_toggle_vis: "Toggle Visibility"
+        ed_toggle_ignore: "Toggle Ignoring"
+        ed_undo: "Undo Changes"
+        ed_reselect: "Reselect"
+        ed_open_config: "Open Config"
+        ed_unset: "Not set"
+        msg_check_logs: "Check game logs for more info."
+        pr_success: "Operation succeeded."
+        pr_unknown: "Server returned an unrecognized failure code."
+        pr_failure: "Server encountered an unexpected error."
+        pr_unsupported: "Server does not support this operation in this inventory."
+        pr_invalid_data: "Server rejected this operation due to invalid payload data."
+        pr_inconsistent: "Server aborted and disabled this operation due to inconsistent inventory state."
+        err_ident: "Invalid identifier"
+        err_dup_btn: "Each button can only appear once"
+    }
+}
+
+/// Looks up `key` in `marrow.Assets.localize`, returning `fallback` when absent or invalid.
+pub fn localize_or(key: str, fallback: str) -> str needs { marrow.Assets } {
+    let h: u64 = std.hash.xxh64(key, 0u64)
+    let buf: [u8; 512] = [0u8; 512]
+    let total: u32 = marrow.Assets.localize(h, mut buf)
+    if total == 0u32 || total.to_u64() > 512u64 {
+        return fallback.clone()
+    }
+    let n: u64 = total.to_u64()
+    if !std.bytes.is_valid_utf8(buf[0u64..n]) {
+        return fallback.clone()
+    }
+    try { std.text.from_utf8_slice(buf[0u64..n])? } catch { std.Malformed { .. } => fallback.clone() }
+}
+
+/// Loads `Labels` from `marrow.Assets.localize` using upstream translation keys.
+pub fn labels_load() -> Labels needs { marrow.Assets } {
+    let d: Labels = labels_default()
+    Labels {
+        name: localize_or("clientsort.name", d.name)
+        tab_general: localize_or("option.clientsort.general", d.tab_general)
+        tab_sorting: localize_or("option.clientsort.sorting", d.tab_sorting)
+        tab_matching: localize_or("option.clientsort.matching", d.tab_matching)
+        tab_sounds: localize_or("option.clientsort.sounds", d.tab_sounds)
+        tab_keybinds: localize_or("option.clientsort.keybinds", d.tab_keybinds)
+        tab_buttons: localize_or("option.clientsort.buttons", d.tab_buttons)
+        tab_policies: localize_or("option.clientsort.policies", d.tab_policies)
+        op_sort: localize_or("key.clientsort.op.sort", d.op_sort)
+        op_stack_fill: localize_or("key.clientsort.op.stackFill", d.op_stack_fill)
+        op_match_transfer: localize_or("key.clientsort.op.matchTransfer", d.op_match_transfer)
+        op_transfer: localize_or("key.clientsort.op.transfer", d.op_transfer)
+        key_edit: localize_or("key.clientsort.edit", d.key_edit)
+        key_cancel_auto: localize_or("key.clientsort.cancelAuto", d.key_cancel_auto)
+        order_none: localize_or("sortOrder.clientsort.none", d.order_none)
+        order_alphabet: localize_or("sortOrder.clientsort.alphabet", d.order_alphabet)
+        order_creative: localize_or("sortOrder.clientsort.creative", d.order_creative)
+        order_quantity: localize_or("sortOrder.clientsort.quantity", d.order_quantity)
+        order_raw_id: localize_or("sortOrder.clientsort.rawId", d.order_raw_id)
+        hs_hotbar: localize_or("hotbarScope.clientsort.HOTBAR", d.hs_hotbar)
+        hs_inventory: localize_or("hotbarScope.clientsort.INVENTORY", d.hs_inventory)
+        hs_none: localize_or("hotbarScope.clientsort.NONE", d.hs_none)
+        es_extra: localize_or("extraSlotScope.clientsort.EXTRA", d.es_extra)
+        es_hotbar: localize_or("extraSlotScope.clientsort.HOTBAR", d.es_hotbar)
+        es_inventory: localize_or("extraSlotScope.clientsort.INVENTORY", d.es_inventory)
+        es_none: localize_or("extraSlotScope.clientsort.NONE", d.es_none)
+        interaction_interval: localize_or("option.clientsort.interactionInterval", d.interaction_interval)
+        use_server_accel: localize_or("option.clientsort.useServerAcceleration", d.use_server_accel)
+        use_client_fallback: localize_or("option.clientsort.useClientFallback", d.use_client_fallback)
+        optimize_creative: localize_or("option.clientsort.optimizeCreativeSorting", d.optimize_creative)
+        auto_delay_player: localize_or("option.clientsort.autoOpDelayPlayer", d.auto_delay_player)
+        auto_delay_container: localize_or("option.clientsort.autoOpDelayContainer", d.auto_delay_container)
+        hotbar_scope: localize_or("option.clientsort.hotbarScope", d.hotbar_scope)
+        extra_slot_scope: localize_or("option.clientsort.extraSlotScope", d.extra_slot_scope)
+        bundles_rmb: localize_or("option.clientsort.bundlesUseRightClick", d.bundles_rmb)
+        transfer_reverse: localize_or("option.clientsort.transferReverseOrder", d.transfer_reverse)
+        show_debug: localize_or("option.clientsort.showDebugInfo", d.show_debug)
+        sort_order: localize_or("option.clientsort.sortOrder", d.sort_order)
+        shift_sort_order: localize_or("option.clientsort.shiftSortOrder", d.shift_sort_order)
+        ctrl_sort_order: localize_or("option.clientsort.ctrlSortOrder", d.ctrl_sort_order)
+        alt_sort_order: localize_or("option.clientsort.altSortOrder", d.alt_sort_order)
+        use_start_overrides: localize_or("option.clientsort.useStartOverrides", d.use_start_overrides)
+        start_items: localize_or("option.clientsort.startOverrideItems", d.start_items)
+        use_end_overrides: localize_or("option.clientsort.useEndOverrides", d.use_end_overrides)
+        end_items: localize_or("option.clientsort.endOverrideItems", d.end_items)
+        always_match_type: localize_or("option.clientsort.alwaysMatchByType", d.always_match_type)
+        type_match_tags: localize_or("option.clientsort.typeMatchTags", d.type_match_tags)
+        play_sound_sort: localize_or("option.clientsort.playSoundSort", d.play_sound_sort)
+        play_sound_other: localize_or("option.clientsort.playSoundOther", d.play_sound_other)
+        interaction_sound: localize_or("option.clientsort.interactionSound", d.interaction_sound)
+        sound_interval: localize_or("option.clientsort.soundInterval", d.sound_interval)
+        sound_pitch_min: localize_or("option.clientsort.soundPitchMin", d.sound_pitch_min)
+        sound_pitch_max: localize_or("option.clientsort.soundPitchMax", d.sound_pitch_max)
+        sound_volume: localize_or("option.clientsort.soundVolume", d.sound_volume)
+        allow_sound_overlap: localize_or("option.clientsort.allowSoundOverlap", d.allow_sound_overlap)
+        show_buttons: localize_or("option.clientsort.showButtons", d.show_buttons)
+        show_button_tooltips: localize_or("option.clientsort.showButtonTooltips", d.show_button_tooltips)
+        anchor_left: localize_or("option.clientsort.anchorButtonsLeft", d.anchor_left)
+        justify_top_left: localize_or("option.clientsort.justifyButtonsTopLeft", d.justify_top_left)
+        buttons_horizontal: d.buttons_horizontal
+        dark_mode: d.dark_mode
+        first_btn_op: d.first_btn_op
+        second_btn_op: d.second_btn_op
+        third_btn_op: d.third_btn_op
+        fourth_btn_op: d.fourth_btn_op
+        offset_x: localize_or("option.clientsort.layoutOffset.x", d.offset_x)
+        offset_y: localize_or("option.clientsort.layoutOffset.y", d.offset_y)
+        class_policies: localize_or("option.clientsort.classPolicies", d.class_policies)
+        screen_blacklist: d.screen_blacklist
+        title_selector: localize_or("title.clientsort.groupSelector", d.title_selector)
+        title_editor: localize_or("title.clientsort.positionEditor", d.title_editor)
+        ed_buttons: localize_or("editor.clientsort.buttons", d.ed_buttons)
+        ed_enabled: localize_or("editor.clientsort.enabled", d.ed_enabled)
+        ed_disabled: localize_or("editor.clientsort.disabled", d.ed_disabled)
+        ed_instructions: localize_or("editor.clientsort.instructions", d.ed_instructions)
+        ed_copy_key: localize_or("editor.clientsort.copyPolicyKey", d.ed_copy_key)
+        ed_split_class: localize_or("editor.clientsort.splitPolicyClass", d.ed_split_class)
+        ed_split_title: localize_or("editor.clientsort.splitPolicyTitle", d.ed_split_title)
+        ed_offset: localize_or("editor.clientsort.switchOffsetType", d.ed_offset)
+        ed_edge: localize_or("editor.clientsort.switchOffsetType.edge", d.ed_edge)
+        ed_slot: localize_or("editor.clientsort.switchOffsetType.slot", d.ed_slot)
+        ed_move_default: localize_or("editor.clientsort.moveToDefault", d.ed_move_default)
+        ed_save_default: localize_or("editor.clientsort.saveAsDefault", d.ed_save_default)
+        ed_auto: localize_or("editor.clientsort.autoOp", d.ed_auto)
+        ed_auto_none: localize_or("editor.clientsort.autoOp.none", d.ed_auto_none)
+        ed_toggle_vis: localize_or("editor.clientsort.toggleVisibility", d.ed_toggle_vis)
+        ed_toggle_ignore: localize_or("editor.clientsort.toggleIgnoreSlots", d.ed_toggle_ignore)
+        ed_undo: localize_or("editor.clientsort.undoChanges", d.ed_undo)
+        ed_reselect: localize_or("editor.clientsort.reselect", d.ed_reselect)
+        ed_open_config: localize_or("editor.clientsort.openConfig", d.ed_open_config)
+        ed_unset: localize_or("editor.clientsort.policyKey.unset", d.ed_unset)
+        msg_check_logs: localize_or("message.clientsort.checkLogs", d.msg_check_logs)
+        pr_success: localize_or("payloadResult.clientsort.success", d.pr_success)
+        pr_unknown: localize_or("payloadResult.clientsort.unknown", d.pr_unknown)
+        pr_failure: localize_or("payloadResult.clientsort.failure", d.pr_failure)
+        pr_unsupported: localize_or("payloadResult.clientsort.failure.unsupportedOp", d.pr_unsupported)
+        pr_invalid_data: localize_or("payloadResult.clientsort.failure.invalidData", d.pr_invalid_data)
+        pr_inconsistent: localize_or("payloadResult.clientsort.failure.inconsistentState", d.pr_inconsistent)
+        err_ident: localize_or("error.clientsort.identifier.parse", d.err_ident)
+        err_dup_btn: localize_or("error.clientsort.triggerButton.duplicate", d.err_dup_btn)
+    }
+}
+
+/// Returns the localized display name for `op`.
+pub fn label_for_op(lbl: Labels, op: Operation) -> str {
+    match op {
+        .Sort => lbl.op_sort.clone(),
+        .StackFill => lbl.op_stack_fill.clone(),
+        .MatchTransfer => lbl.op_match_transfer.clone(),
+        .Transfer => lbl.op_transfer.clone(),
+    }
+}
+
+/// Returns the localized display text for `PayloadResult`.
+pub fn label_for_payload_result(lbl: Labels, r: PayloadResult) -> str {
+    match r {
+        .Success => lbl.pr_success.clone(),
+        .Unknown => lbl.pr_unknown.clone(),
+        .Failure => lbl.pr_failure.clone(),
+        .UnsupportedOp => lbl.pr_unsupported.clone(),
+        .InvalidData => lbl.pr_invalid_data.clone(),
+        .InconsistentState => lbl.pr_inconsistent.clone(),
+    }
+}

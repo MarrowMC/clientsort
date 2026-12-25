@@ -1,0 +1,1228 @@
+namespace clientsort
+
+// Core enums, constants, and flat Copy value types for the unofficial Marrow
+// port of TerminalMC/ClientSort (v3.106.0+26.4.1, Apache-2.0).
+
+/// Mod identifier and Minecraft resource namespace.
+pub const MOD_ID: str = "clientsort"
+/// Display name of the mod.
+pub const MOD_NAME: str = "ClientSort"
+/// Local Marrow screen ID for the native configuration screen (`0x4353` = `"CS"`).
+pub const CONFIG_SCREEN_ID: u16 = 0x4353u16
+/// Maximum menu slots handled by one operation (matches `marrow.MENU_MAX_SLOTS`).
+pub const MAX_SLOTS: u64 = 512u64
+/// Maximum queued client click actions in `InteractionQueue`.
+pub const MAX_QUEUED_CLICKS: u64 = 4096u64
+/// Maximum queued follow-up client operations (matches upstream `ArrayBlockingQueue<>(2)`).
+pub const MAX_QUEUED_OPS: u64 = 2u64
+/// Trigger button width in logical GUI pixels (matches upstream 13x13 sprites).
+pub const BUTTON_WIDTH: i32 = 13i32
+/// Trigger button height in logical GUI pixels (matches upstream 13x13 sprites).
+pub const BUTTON_HEIGHT: i32 = 13i32
+/// Half trigger button width for drag centering.
+pub const BUTTON_HALF_WIDTH: i32 = 6i32
+/// Half trigger button height for drag centering.
+pub const BUTTON_HALF_HEIGHT: i32 = 6i32
+/// Gap in logical GUI pixels between adjacent trigger buttons.
+pub const BUTTON_SPACING: i32 = 1i32
+/// Sentinel value meaning "not present in creative search tab / raw registry / override list".
+pub const ORDER_ABSENT: i32 = 2147483647i32
+/// Default leather dye RGB color matching upstream `DyedItemColor.getOrDefault(s, -6265536)`.
+pub const DEFAULT_DYE_RGB: u32 = 0x00A06540u32
+/// Fixed client sound voice ID used when `allowSoundOverlap` is `false`.
+pub const SOUND_VOICE_ID: u64 = 0x4353_4F52_5453_4E44u64
+/// Timeout in client ticks for a pending `collect_c2s` -> `collect_result_s2c` reply.
+pub const COLLECT_TIMEOUT_TICKS: u32 = 20u32
+/// Display duration in client ticks for a server-error overlay message.
+pub const OVERLAY_MESSAGE_TICKS: u32 = 100u32
+/// Minimum server permission level for `/clientsort reload` (`LEVEL_GAMEMASTERS`).
+pub const RELOAD_PERM_LEVEL: u8 = 2u8
+/// Maximum ticks to defer opening `CONFIG_SCREEN_ID` while `ChatScreen` closes.
+pub const PENDING_OPEN_TIMEOUT_TICKS: u8 = 20u8
+
+/// GLFW/Marrow mouse button code: left.
+pub const MOUSE_LEFT: i32 = 0i32
+/// GLFW/Marrow mouse button code: right.
+pub const MOUSE_RIGHT: i32 = 1i32
+/// GLFW/Marrow mouse button code: middle.
+pub const MOUSE_MIDDLE: i32 = 2i32
+/// GLFW/Marrow mouse button code: side button 4 (X1).
+pub const MOUSE_X1: i32 = 3i32
+/// GLFW/Marrow mouse button code: side button 5 (X2).
+pub const MOUSE_X2: i32 = 4i32
+
+/// Vanilla `Slot.Section` ordinal: equipment (armor/offhand).
+pub const SECTION_EQUIPMENT: u8 = 0u8
+/// Vanilla `Slot.Section` ordinal: container.
+pub const SECTION_CONTAINER: u8 = 1u8
+/// Vanilla `Slot.Section` ordinal: primary input.
+pub const SECTION_INPUT: u8 = 2u8
+/// Vanilla `Slot.Section` ordinal: secondary input.
+pub const SECTION_SECOND_INPUT: u8 = 3u8
+/// Vanilla `Slot.Section` ordinal: fuel.
+pub const SECTION_FUEL: u8 = 4u8
+/// Vanilla `Slot.Section` ordinal: result/output.
+pub const SECTION_RESULT: u8 = 5u8
+/// Vanilla `Slot.Section` ordinal: player main inventory.
+pub const SECTION_INVENTORY: u8 = 6u8
+/// Vanilla `Slot.Section` ordinal: player hotbar.
+pub const SECTION_HOTBAR: u8 = 7u8
+/// Vanilla `Slot.Section` ordinal: creative destroy-item slot.
+pub const SECTION_DESTROY_ITEM: u8 = 8u8
+
+/// `SlotSnapshot.flags`: slot belongs to the local/acting player's `Inventory`.
+pub const SLOT_F_PLAYER_INV: u32 = 1u32 << 0u32
+/// `SlotSnapshot.flags`: slot and its widget are active.
+pub const SLOT_F_ACTIVE: u32 = 1u32 << 1u32
+/// `SlotSnapshot.flags`: `Slot.isFake()` is `true`.
+pub const SLOT_F_FAKE: u32 = 1u32 << 2u32
+/// `SlotSnapshot.flags`: result/output slot (crafting, furnace, merchant, anvil, etc.).
+pub const SLOT_F_RESULT: u32 = 1u32 << 3u32
+/// `SlotSnapshot.flags`: `NonInteractiveResultSlot` (e.g. crafter preview).
+pub const SLOT_F_NON_INTERACTIVE: u32 = 1u32 << 4u32
+/// `SlotSnapshot.flags`: `Slot.mayPickup(player)` is `true`.
+pub const SLOT_F_MAY_PICKUP: u32 = 1u32 << 5u32
+/// `SlotSnapshot.flags`: `Slot.mayPlace(testItem)` and (if empty) `container.canPlaceItem(idx, testItem)`.
+pub const SLOT_F_MAY_PLACE_GENERIC: u32 = 1u32 << 6u32
+/// `SlotSnapshot.flags`: externally locked/ignored slot (mod opt-out, ghost slot, or lock compat).
+pub const SLOT_F_IGNORED: u32 = 1u32 << 7u32
+/// `SlotSnapshot.flags`: creative destroy-item slot.
+pub const SLOT_F_DESTROY_ITEM: u32 = 1u32 << 8u32
+/// `SlotSnapshot.flags`: creative picker tab slot (not player inventory).
+pub const SLOT_F_CREATIVE_PICKER: u32 = 1u32 << 9u32
+/// `SlotSnapshot.flags`: stack is a bundle (`BundleItem` or `#minecraft:bundles`).
+pub const SLOT_F_IS_BUNDLE: u32 = 1u32 << 10u32
+/// `SlotSnapshot.flags`: backing container implements `ContainerSingleItem`.
+pub const SLOT_F_SINGLE_ITEM: u32 = 1u32 << 11u32
+/// `SlotSnapshot.flags`: stack cannot be nested inside a shulker box (e.g. shulker box item).
+pub const SLOT_F_NO_SHULKER_NEST: u32 = 1u32 << 12u32
+/// `SlotSnapshot.flags`: slot is a `ShulkerBoxSlot` rejecting `SLOT_F_NO_SHULKER_NEST` items.
+pub const SLOT_F_SHULKER_SLOT: u32 = 1u32 << 13u32
+/// `SlotSnapshot.flags`: stack's item belongs to a configured `typeMatchTags` tag.
+pub const SLOT_F_TYPE_MATCH: u32 = 1u32 << 14u32
+/// `SlotSnapshot.flags`: stack has an explicit `DataComponents.CUSTOM_NAME`.
+pub const SLOT_F_CUSTOM_NAME: u32 = 1u32 << 15u32
+/// `SlotSnapshot.flags`: item's default instance carries `DataComponents.DYED_COLOR`.
+pub const SLOT_F_DYEABLE: u32 = 1u32 << 16u32
+/// `SlotSnapshot.flags`: stack carries a `DataComponents.DYED_COLOR` value in `dye_rgb`.
+pub const SLOT_F_HAS_DYE: u32 = 1u32 << 17u32
+/// `SlotSnapshot.flags`: slot's `container_slot` is listed in its active `ClassPolicy.ignored_slots`.
+pub const SLOT_F_POLICY_IGNORED: u32 = 1u32 << 18u32
+
+/// `SlotSnapshot.flags` bits that always belong to the item stack rather than the slot itself.
+pub const SLOT_ITEM_FLAG_MASK: u32 = SLOT_F_IS_BUNDLE
+    | SLOT_F_NO_SHULKER_NEST
+    | SLOT_F_TYPE_MATCH
+    | SLOT_F_CUSTOM_NAME
+    | SLOT_F_DYEABLE
+    | SLOT_F_HAS_DYE
+
+/// `ScreenSnapshot.flags`: screen is `CreativeModeInventoryScreen`.
+pub const SCREEN_F_CREATIVE: u32 = 1u32 << 0u32
+/// `ScreenSnapshot.flags`: creative screen currently has the survival `INVENTORY` tab selected.
+pub const SCREEN_F_CREATIVE_INV_TAB: u32 = 1u32 << 1u32
+/// `ScreenSnapshot.flags`: screen is vanilla `InventoryScreen` (never shows container-side buttons).
+pub const SCREEN_F_INVENTORY_SCREEN: u32 = 1u32 << 2u32
+/// `ScreenSnapshot.flags`: screen is a `MarrowScreen` exposing `Ui.slot_ex` slots.
+pub const SCREEN_F_MARROW_SCREEN: u32 = 1u32 << 3u32
+/// `ScreenSnapshot.flags`: screen opted out of external inventory tweaks/sorting.
+pub const SCREEN_F_DISABLE_TWEAKS: u32 = 1u32 << 4u32
+/// `ScreenSnapshot.flags`: local player is in spectator mode.
+pub const SCREEN_F_SPECTATOR: u32 = 1u32 << 5u32
+/// `ScreenSnapshot.flags`: local player is in creative mode (`hasInfiniteMaterials`).
+pub const SCREEN_F_PLAYER_CREATIVE: u32 = 1u32 << 6u32
+/// `ScreenSnapshot.flags`: a text box (e.g. anvil rename or creative search) currently holds focus.
+pub const SCREEN_F_TEXT_FOCUSED: u32 = 1u32 << 7u32
+
+/// 2D integer offset matching upstream `Vec2i`.
+@derive(Copy, Eq)
+pub struct Vec2i {
+    /// Horizontal coordinate or offset in logical GUI pixels.
+    pub x: i32
+    /// Vertical coordinate or offset in logical GUI pixels.
+    pub y: i32
+}
+
+/// Constructs a `Vec2i`.
+@budget(max_heap_allocs: 0)
+pub fn vec2i(x: i32, y: i32) -> Vec2i {
+    Vec2i { x, y }
+}
+
+/// Adds two `Vec2i` values with saturation to avoid integer overflow.
+@budget(max_heap_allocs: 0)
+pub fn vec2i_add(a: Vec2i, b: Vec2i) -> Vec2i {
+    Vec2i {
+        x: sat_add_i32(a.x, b.x)
+        y: sat_add_i32(a.y, b.y)
+    }
+}
+
+/// Subtracts `b` from `a` with saturation to avoid integer overflow.
+@budget(max_heap_allocs: 0)
+pub fn vec2i_sub(a: Vec2i, b: Vec2i) -> Vec2i {
+    Vec2i {
+        x: sat_sub_i32(a.x, b.x)
+        y: sat_sub_i32(a.y, b.y)
+    }
+}
+
+/// Saturating `i32` addition.
+@budget(max_heap_allocs: 0)
+pub fn sat_add_i32(a: i32, b: i32) -> i32 {
+    let s: i64 = a.to_i64() + b.to_i64()
+    if s > 2147483647i64 {
+        2147483647i32
+    } else if s < -2147483648i64 {
+        -2147483648i32
+    } else {
+        s.to_i32()
+    }
+}
+
+/// Saturating `i32` subtraction.
+@budget(max_heap_allocs: 0)
+pub fn sat_sub_i32(a: i32, b: i32) -> i32 {
+    let s: i64 = a.to_i64() - b.to_i64()
+    if s > 2147483647i64 {
+        2147483647i32
+    } else if s < -2147483648i64 {
+        -2147483648i32
+    } else {
+        s.to_i32()
+    }
+}
+
+/// Clamps `v` into `[lo, hi]` (returns `lo` when `hi < lo`).
+@budget(max_heap_allocs: 0)
+pub fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if hi < lo {
+        return lo
+    }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Clamps `v` into `[lo, hi]`, returning `fallback` when `v` is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn clamp_f32_safe(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if !std.f32.is_finite(v) {
+        return fallback
+    }
+    let eff_hi: f32 = if hi < lo { lo } else { hi }
+    if v < lo { lo } else if v > eff_hi { eff_hi } else { v }
+}
+
+/// The four core inventory operations matching upstream `Operation`.
+@derive(Copy, Eq)
+pub enum Operation {
+    /// Collect partial stacks and sort one inventory scope.
+    Sort
+    /// Top up existing partial stacks in the opposite scope without filling empty slots.
+    StackFill
+    /// Transfer stacks matching any item already present in the opposite scope (Restock).
+    MatchTransfer
+    /// Transfer all movable stacks from the origin scope to the opposite scope.
+    Transfer
+}
+
+/// Returns `true` for operations that move items between two scopes.
+@budget(max_heap_allocs: 0)
+pub fn op_is_directional(op: Operation) -> bool {
+    op != .Sort
+}
+
+/// Returns the `0..=3` ordinal of `op`.
+@budget(max_heap_allocs: 0)
+pub fn op_to_u32(op: Operation) -> u32 {
+    match op {
+        .Sort => 0u32,
+        .StackFill => 1u32,
+        .MatchTransfer => 2u32,
+        .Transfer => 3u32,
+    }
+}
+
+/// Converts a `0..=3` ordinal into `Operation`.
+@budget(max_heap_allocs: 0)
+pub fn op_from_u32(v: u32) -> Option<Operation> {
+    if v == 0u32 {
+        .Some(.Sort)
+    } else if v == 1u32 {
+        .Some(.StackFill)
+    } else if v == 2u32 {
+        .Some(.MatchTransfer)
+    } else if v == 3u32 {
+        .Some(.Transfer)
+    } else {
+        .None
+    }
+}
+
+/// Returns the canonical upstream enum name of `op`.
+@budget(max_heap_allocs: 0)
+pub fn op_to_str(op: Operation) -> str {
+    match op {
+        .Sort => "SORT",
+        .StackFill => "STACK_FILL",
+        .MatchTransfer => "MATCH_TRANSFER",
+        .Transfer => "TRANSFER",
+    }
+}
+
+/// Parses an upstream `Operation` name (case-insensitive).
+@budget(max_heap_allocs: 0)
+pub fn op_from_str(s: str) -> Option<Operation> {
+    if ascii_eq_ci(s, "SORT") {
+        .Some(.Sort)
+    } else if ascii_eq_ci(s, "STACK_FILL") || ascii_eq_ci(s, "stackFill") {
+        .Some(.StackFill)
+    } else if ascii_eq_ci(s, "MATCH_TRANSFER") || ascii_eq_ci(s, "matchTransfer") {
+        .Some(.MatchTransfer)
+    } else if ascii_eq_ci(s, "TRANSFER") {
+        .Some(.Transfer)
+    } else {
+        .None
+    }
+}
+
+/// Per-operation enablement policy matching upstream `Policy`.
+@derive(Copy, Eq)
+pub enum Policy {
+    /// Operation is disabled (neither keybind nor button).
+    None
+    /// Operation is enabled via keybind only (button hidden).
+    Keybind
+    /// Operation is enabled via both keybind and inline GUI button.
+    KeybindButton
+}
+
+/// Returns `true` when the operation is permitted (keybind or button).
+@budget(max_heap_allocs: 0)
+pub fn policy_allows_op(p: Policy) -> bool {
+    p != .None
+}
+
+/// Returns `true` when the operation may be triggered by its keybind.
+@budget(max_heap_allocs: 0)
+pub fn policy_uses_keybind(p: Policy) -> bool {
+    p == .Keybind || p == .KeybindButton
+}
+
+/// Returns `true` when the operation's inline trigger button should be shown.
+@budget(max_heap_allocs: 0)
+pub fn policy_shows_button(p: Policy) -> bool {
+    p == .KeybindButton
+}
+
+/// Converts `(operation_allowed, button_active)` into a `Policy`.
+@budget(max_heap_allocs: 0)
+pub fn policy_from_flags(operation_allowed: bool, button_active: bool) -> Policy {
+    if !operation_allowed {
+        .None
+    } else if button_active {
+        .KeybindButton
+    } else {
+        .Keybind
+    }
+}
+
+/// Returns upstream single-digit policy code (`"0"`, `"1"`, `"2"`).
+@budget(max_heap_allocs: 0)
+pub fn policy_to_digit(p: Policy) -> u8 {
+    match p {
+        .None => '0',
+        .Keybind => '1',
+        .KeybindButton => '2',
+    }
+}
+
+/// Parses upstream single-digit policy code (`'0'`, `'1'`, `'2'`).
+@budget(max_heap_allocs: 0)
+pub fn policy_from_digit(b: u8) -> Option<Policy> {
+    if b == '0' {
+        .Some(.None)
+    } else if b == '1' {
+        .Some(.Keybind)
+    } else if b == '2' {
+        .Some(.KeybindButton)
+    } else {
+        .None
+    }
+}
+
+/// Registered sort orders matching upstream `SortOrder`.
+@derive(Copy, Eq)
+pub enum SortOrder {
+    /// No-op (does not sort).
+    None
+    /// Ascending case-insensitive item hover name.
+    Alphabet
+    /// Ascending creative inventory search-tab position.
+    Creative
+    /// Descending total quantity per item type, then stack comparison.
+    Quantity
+    /// Ascending `BuiltInRegistries.ITEM` raw integer ID.
+    RawId
+}
+
+/// Returns the `0..=4` ordinal of `order`.
+@budget(max_heap_allocs: 0)
+pub fn sort_order_to_u32(order: SortOrder) -> u32 {
+    match order {
+        .None => 0u32,
+        .Alphabet => 1u32,
+        .Creative => 2u32,
+        .Quantity => 3u32,
+        .RawId => 4u32,
+    }
+}
+
+/// Converts a `0..=4` ordinal to `SortOrder`.
+@budget(max_heap_allocs: 0)
+pub fn sort_order_from_u32(v: u32) -> SortOrder {
+    if v == 0u32 {
+        .None
+    } else if v == 1u32 {
+        .Alphabet
+    } else if v == 2u32 {
+        .Creative
+    } else if v == 3u32 {
+        .Quantity
+    } else if v == 4u32 {
+        .RawId
+    } else {
+        .Creative
+    }
+}
+
+/// Returns the canonical upstream `SortOrder.name` string.
+@budget(max_heap_allocs: 0)
+pub fn sort_order_to_str(order: SortOrder) -> str {
+    match order {
+        .None => "none",
+        .Alphabet => "alphabet",
+        .Creative => "creative",
+        .Quantity => "quantity",
+        .RawId => "rawId",
+    }
+}
+
+/// Parses an upstream `SortOrder.name` string (case-insensitive).
+@budget(max_heap_allocs: 0)
+pub fn sort_order_from_str(s: str) -> Option<SortOrder> {
+    if ascii_eq_ci(s, "none") {
+        .Some(.None)
+    } else if ascii_eq_ci(s, "alphabet") {
+        .Some(.Alphabet)
+    } else if ascii_eq_ci(s, "creative") {
+        .Some(.Creative)
+    } else if ascii_eq_ci(s, "quantity") {
+        .Some(.Quantity)
+    } else if ascii_eq_ci(s, "rawId") || ascii_eq_ci(s, "raw_id") {
+        .Some(.RawId)
+    } else {
+        .None
+    }
+}
+
+/// Hotbar scoping option matching upstream `Config.Options.HotbarScope`.
+@derive(Copy, Eq)
+pub enum HotbarScope {
+    /// Process hotbar as its own separate inventory scope.
+    Hotbar
+    /// Merge hotbar into the main player inventory scope.
+    Inventory
+    /// Exclude hotbar from all operations.
+    None
+}
+
+/// Returns the `0..=2` ordinal of `s`.
+@budget(max_heap_allocs: 0)
+pub fn hotbar_scope_to_u32(s: HotbarScope) -> u32 {
+    match s {
+        .Hotbar => 0u32,
+        .Inventory => 1u32,
+        .None => 2u32,
+    }
+}
+
+/// Converts a `0..=2` ordinal into `HotbarScope` (default `.Hotbar`).
+@budget(max_heap_allocs: 0)
+pub fn hotbar_scope_from_u32(v: u32) -> HotbarScope {
+    if v == 1u32 { .Inventory } else if v == 2u32 { .None } else { .Hotbar }
+}
+
+/// Returns the canonical upstream `HotbarScope` name.
+@budget(max_heap_allocs: 0)
+pub fn hotbar_scope_to_str(s: HotbarScope) -> str {
+    match s {
+        .Hotbar => "HOTBAR",
+        .Inventory => "INVENTORY",
+        .None => "NONE",
+    }
+}
+
+/// Parses an upstream `HotbarScope` name.
+@budget(max_heap_allocs: 0)
+pub fn hotbar_scope_from_str(s: str) -> Option<HotbarScope> {
+    if ascii_eq_ci(s, "HOTBAR") {
+        .Some(.Hotbar)
+    } else if ascii_eq_ci(s, "INVENTORY") {
+        .Some(.Inventory)
+    } else if ascii_eq_ci(s, "NONE") {
+        .Some(.None)
+    } else {
+        .None
+    }
+}
+
+/// Extra-slot (armor/offhand, `container_slot > 35`) scoping option matching upstream `ExtraSlotScope`.
+@derive(Copy, Eq)
+pub enum ExtraSlotScope {
+    /// Process extra slots as their own separate scope.
+    Extra
+    /// Merge extra slots into the hotbar scope.
+    Hotbar
+    /// Merge extra slots into the main player inventory scope.
+    Inventory
+    /// Exclude extra slots from all operations.
+    None
+}
+
+/// Returns the `0..=3` ordinal of `s`.
+@budget(max_heap_allocs: 0)
+pub fn extra_scope_to_u32(s: ExtraSlotScope) -> u32 {
+    match s {
+        .Extra => 0u32,
+        .Hotbar => 1u32,
+        .Inventory => 2u32,
+        .None => 3u32,
+    }
+}
+
+/// Converts a `0..=3` ordinal into `ExtraSlotScope` (default `.None`).
+@budget(max_heap_allocs: 0)
+pub fn extra_scope_from_u32(v: u32) -> ExtraSlotScope {
+    if v == 0u32 {
+        .Extra
+    } else if v == 1u32 {
+        .Hotbar
+    } else if v == 2u32 {
+        .Inventory
+    } else {
+        .None
+    }
+}
+
+/// Returns the canonical upstream `ExtraSlotScope` name.
+@budget(max_heap_allocs: 0)
+pub fn extra_scope_to_str(s: ExtraSlotScope) -> str {
+    match s {
+        .Extra => "EXTRA",
+        .Hotbar => "HOTBAR",
+        .Inventory => "INVENTORY",
+        .None => "NONE",
+    }
+}
+
+/// Parses an upstream `ExtraSlotScope` name.
+@budget(max_heap_allocs: 0)
+pub fn extra_scope_from_str(s: str) -> Option<ExtraSlotScope> {
+    if ascii_eq_ci(s, "EXTRA") {
+        .Some(.Extra)
+    } else if ascii_eq_ci(s, "HOTBAR") {
+        .Some(.Hotbar)
+    } else if ascii_eq_ci(s, "INVENTORY") {
+        .Some(.Inventory)
+    } else if ascii_eq_ci(s, "NONE") {
+        .Some(.None)
+    } else {
+        .None
+    }
+}
+
+/// Logical slot scope matching upstream `Scope` (ordinals preserved for debug overlay).
+@derive(Copy, Eq)
+pub enum Scope {
+    /// Player main inventory (0).
+    PlayerInv
+    /// Player hotbar (1).
+    PlayerInvHotbar
+    /// Player extra slots such as offhand/armor (2).
+    PlayerInvExtra
+    /// Reserved upstream player-other scope (3).
+    PlayerOther
+    /// Non-player container inventory (4).
+    ContainerInv
+    /// Inaccessible, fake, single-item, or excluded slot (5).
+    Invalid
+}
+
+/// Returns the upstream `Scope.ordinal()` value (`0..=5`).
+@budget(max_heap_allocs: 0)
+pub fn scope_ordinal(s: Scope) -> u32 {
+    match s {
+        .PlayerInv => 0u32,
+        .PlayerInvHotbar => 1u32,
+        .PlayerInvExtra => 2u32,
+        .PlayerOther => 3u32,
+        .ContainerInv => 4u32,
+        .Invalid => 5u32,
+    }
+}
+
+/// Input device kind for a configurable keybind.
+@derive(Copy, Eq)
+pub enum InputKind {
+    /// Unbound (`InputConstants.UNKNOWN`).
+    Unbound
+    /// Keyboard key (GLFW/Marrow `KEY_*` code).
+    Keyboard
+    /// Mouse button (`0` left, `1` right, `2` middle, `3` X1, `4` X2).
+    Mouse
+}
+
+/// One configurable key or mouse binding.
+@derive(Copy, Eq)
+pub struct KeyBind {
+    /// Device kind (`Unbound`, `Keyboard`, or `Mouse`).
+    pub kind: InputKind
+    /// Key or mouse button code (`-1` when unbound).
+    pub code: i32
+}
+
+/// Returns an unbound `KeyBind`.
+@budget(max_heap_allocs: 0)
+pub fn keybind_unbound() -> KeyBind {
+    KeyBind { kind: .Unbound, code: -1i32 }
+}
+
+/// Returns a keyboard `KeyBind`.
+@budget(max_heap_allocs: 0)
+pub fn keybind_key(code: u32) -> KeyBind {
+    if code == 0u32 || code > 512u32 {
+        keybind_unbound()
+    } else {
+        KeyBind { kind: .Keyboard, code: code.to_i32() }
+    }
+}
+
+/// Returns a mouse-button `KeyBind`.
+@budget(max_heap_allocs: 0)
+pub fn keybind_mouse(button: i32) -> KeyBind {
+    if button < 0i32 || button > 7i32 {
+        keybind_unbound()
+    } else {
+        KeyBind { kind: .Mouse, code: button }
+    }
+}
+
+/// Returns `true` when `kb` matches a keyboard key press `code`.
+@budget(max_heap_allocs: 0)
+pub fn keybind_matches_key(kb: KeyBind, code: i32) -> bool {
+    kb.kind == .Keyboard && code > 0i32 && kb.code == code
+}
+
+/// Returns `true` when `kb` matches a mouse button `button`.
+@budget(max_heap_allocs: 0)
+pub fn keybind_matches_mouse(kb: KeyBind, button: i32) -> bool {
+    kb.kind == .Mouse && button >= 0i32 && kb.code == button
+}
+
+/// All 6 upstream ClientSort keybinds (`KeybindManager.KEYBINDS`).
+@derive(Copy, Eq)
+pub struct KeybindSet {
+    /// `key.clientsort.edit` (default: unbound).
+    pub edit: KeyBind
+    /// `key.clientsort.cancelAuto` (default: unbound).
+    pub cancel_auto: KeyBind
+    /// `key.clientsort.op.sort` (default: middle mouse button).
+    pub sort: KeyBind
+    /// `key.clientsort.op.stackFill` (default: unbound).
+    pub stack_fill: KeyBind
+    /// `key.clientsort.op.matchTransfer` (default: unbound).
+    pub match_transfer: KeyBind
+    /// `key.clientsort.op.transfer` (default: unbound).
+    pub transfer: KeyBind
+}
+
+/// Returns upstream default keybinds (`Sort` = middle mouse button, all others unbound).
+@budget(max_heap_allocs: 0)
+pub fn keybind_set_default() -> KeybindSet {
+    KeybindSet {
+        edit: keybind_unbound()
+        cancel_auto: keybind_unbound()
+        sort: keybind_mouse(MOUSE_MIDDLE)
+        stack_fill: keybind_unbound()
+        match_transfer: keybind_unbound()
+        transfer: keybind_unbound()
+    }
+}
+
+/// Reads binding `idx` (`0..=5`) from `ks`.
+@budget(max_heap_allocs: 0)
+pub fn keybind_set_get(ks: KeybindSet, idx: u32) -> KeyBind {
+    if idx == 0u32 {
+        ks.edit
+    } else if idx == 1u32 {
+        ks.cancel_auto
+    } else if idx == 2u32 {
+        ks.sort
+    } else if idx == 3u32 {
+        ks.stack_fill
+    } else if idx == 4u32 {
+        ks.match_transfer
+    } else if idx == 5u32 {
+        ks.transfer
+    } else {
+        keybind_unbound()
+    }
+}
+
+/// Writes binding `idx` (`0..=5`) into `ks`.
+@budget(max_heap_allocs: 0)
+pub fn keybind_set_put(mut ks: KeybindSet, idx: u32, kb: KeyBind) {
+    if idx == 0u32 {
+        ks.edit = kb
+    } else if idx == 1u32 {
+        ks.cancel_auto = kb
+    } else if idx == 2u32 {
+        ks.sort = kb
+    } else if idx == 3u32 {
+        ks.stack_fill = kb
+    } else if idx == 4u32 {
+        ks.match_transfer = kb
+    } else if idx == 5u32 {
+        ks.transfer = kb
+    }
+}
+
+/// Server-to-client operation result code matching upstream `PayloadResult`.
+@derive(Copy, Eq)
+pub enum PayloadResult {
+    /// Unrecognized result code (`-1`).
+    Unknown
+    /// Operation succeeded (`0`).
+    Success
+    /// Unexpected server error (`1`).
+    Failure
+    /// Operation disallowed by server policy, spectator mode, or unavailable host primitive (`2`).
+    UnsupportedOp
+    /// Payload failed schema, bounds, container ID, reach, or rate-limit validation (`3`).
+    InvalidData
+    /// Operation aborted due to inconsistent inventory state (`4`).
+    InconsistentState
+}
+
+/// Returns the upstream signed integer wire code for `r`.
+@budget(max_heap_allocs: 0)
+pub fn payload_result_code(r: PayloadResult) -> i32 {
+    match r {
+        .Unknown => -1i32,
+        .Success => 0i32,
+        .Failure => 1i32,
+        .UnsupportedOp => 2i32,
+        .InvalidData => 3i32,
+        .InconsistentState => 4i32,
+    }
+}
+
+/// Converts a wire integer code into `PayloadResult`.
+@budget(max_heap_allocs: 0)
+pub fn payload_result_from_code(code: i32) -> PayloadResult {
+    if code == 0i32 {
+        .Success
+    } else if code == 1i32 {
+        .Failure
+    } else if code == 2i32 {
+        .UnsupportedOp
+    } else if code == 3i32 {
+        .InvalidData
+    } else if code == 4i32 {
+        .InconsistentState
+    } else {
+        .Unknown
+    }
+}
+
+/// Flat, `Copy` snapshot of one menu slot and its contained item stack.
+///
+/// Variable-length hover name and newline-delimited tooltip lines live in a
+/// separate caller-owned `text_arena: [u8]` referenced by `(off, len)` slices,
+/// keeping sorting and planning strictly zero-allocation.
+@derive(Copy, Eq)
+pub struct SlotSnapshot {
+    /// Index of this slot in `menu.slots` (`0..slot_count`).
+    pub menu_index: u16
+    /// Unwrapped menu index (`SlotWrapper.target.index` on creative screen; else `menu_index`).
+    pub target_menu_index: u16
+    /// Index of this slot inside its backing `Container` (`Slot.getContainerSlot()`).
+    pub container_slot: u16
+    /// Backing `Container` identity group (`0` = null, `1` = player inventory, `2+` = distinct containers).
+    pub container_group: u16
+    /// Live logical GUI-space X coordinate of the slot.
+    pub x: i16
+    /// Live logical GUI-space Y coordinate of the slot.
+    pub y: i16
+    /// Logical GUI-space width (typically `16`).
+    pub w: u16
+    /// Logical GUI-space height (typically `16`).
+    pub h: u16
+    /// `Slot.Section` ordinal (`SECTION_*`).
+    pub section: u8
+    /// Bitmask of `SLOT_F_*` slot and stack flags.
+    pub flags: u32
+    /// Canonical `xxh64("ns:path", 0)` of the item (`0` when empty).
+    pub item_hash: u64
+    /// Collision-free `isSameItemSameComponents` equivalence ID (`0` when empty).
+    pub eq_id: u64
+    /// Optional interned component metadata handle preserved across moves (`0` when none).
+    pub meta_id: u32
+    /// Stack count (`0` when empty).
+    pub count: u32
+    /// Effective slot max stack size (`slot.getMaxStackSize(stack)` or `slot.getMaxStackSize()`).
+    pub max_stack: u32
+    /// Item's own max stack size (`stack.getMaxStackSize()`, `0` when empty).
+    pub stack_max_stack: u32
+    /// Slot's bare capacity limit (`slot.getMaxStackSize()`, typically `64` or `99`).
+    pub slot_cap: u32
+    /// `BuiltInRegistries.ITEM.getId(item)` (`ORDER_ABSENT` when empty or unknown).
+    pub raw_id: i32
+    /// Creative search-tab display order index (`ORDER_ABSENT` when empty or absent).
+    pub creative_pos: i32
+    /// `startOverrideItems` index (`ORDER_ABSENT` when not listed).
+    pub start_rank: i32
+    /// `endOverrideItems` index (`ORDER_ABSENT` when not listed).
+    pub end_rank: i32
+    /// Current durability damage value (`0` when undamaged).
+    pub damage: u32
+    /// 24-bit `0x00RRGGBB` dye color when `SLOT_F_HAS_DYE` is set.
+    pub dye_rgb: u32
+    /// Byte offset of UTF-8 hover name in `text_arena`.
+    pub name_off: u32
+    /// Byte length of UTF-8 hover name in `text_arena`.
+    pub name_len: u16
+    /// Byte offset of `\n`-separated UTF-8 tooltip lines in `text_arena`.
+    pub tip_off: u32
+    /// Byte length of `\n`-separated UTF-8 tooltip lines in `text_arena`.
+    pub tip_len: u16
+}
+
+/// Returns an empty, zeroed `SlotSnapshot`.
+@budget(max_heap_allocs: 0)
+pub fn slot_snapshot_empty() -> SlotSnapshot {
+    SlotSnapshot {
+        menu_index: 0u16
+        target_menu_index: 0u16
+        container_slot: 0u16
+        container_group: 0u16
+        x: 0i16
+        y: 0i16
+        w: 16u16
+        h: 16u16
+        section: SECTION_CONTAINER
+        flags: 0u32
+        item_hash: 0u64
+        eq_id: 0u64
+        meta_id: 0u32
+        count: 0u32
+        max_stack: 64u32
+        stack_max_stack: 0u32
+        slot_cap: 64u32
+        raw_id: ORDER_ABSENT
+        creative_pos: ORDER_ABSENT
+        start_rank: ORDER_ABSENT
+        end_rank: ORDER_ABSENT
+        damage: 0u32
+        dye_rgb: DEFAULT_DYE_RGB
+        name_off: 0u32
+        name_len: 0u16
+        tip_off: 0u32
+        tip_len: 0u16
+    }
+}
+
+/// Returns `true` when `s` holds no item.
+@budget(max_heap_allocs: 0)
+pub fn slot_is_empty(s: SlotSnapshot) -> bool {
+    s.count == 0u32 || s.item_hash == 0u64
+}
+
+/// Returns the effective maximum stack size when placing `item` into `dst_slot`.
+@budget(max_heap_allocs: 0)
+pub fn slot_max_for_item(dst_slot: SlotSnapshot, item: SlotSnapshot) -> u32 {
+    let cap: u32 = if dst_slot.slot_cap > 0u32 { dst_slot.slot_cap } else { dst_slot.max_stack }
+    let imax: u32 = if item.stack_max_stack > 0u32 { item.stack_max_stack } else { item.max_stack }
+    if cap == 0u32 || imax == 0u32 {
+        0u32
+    } else if cap < imax {
+        cap
+    } else {
+        imax
+    }
+}
+
+/// Clears only the item-stack fields of `s`, preserving slot identity, geometry, and slot flags.
+@budget(max_heap_allocs: 0)
+pub fn slot_clear_item(mut s: SlotSnapshot) {
+    s.flags = s.flags & (~SLOT_ITEM_FLAG_MASK)
+    s.item_hash = 0u64
+    s.eq_id = 0u64
+    s.meta_id = 0u32
+    s.count = 0u32
+    s.stack_max_stack = 0u32
+    s.max_stack = if s.slot_cap > 0u32 { s.slot_cap } else { 64u32 }
+    s.raw_id = ORDER_ABSENT
+    s.creative_pos = ORDER_ABSENT
+    s.start_rank = ORDER_ABSENT
+    s.end_rank = ORDER_ABSENT
+    s.damage = 0u32
+    s.dye_rgb = DEFAULT_DYE_RGB
+    s.name_off = 0u32
+    s.name_len = 0u16
+    s.tip_off = 0u32
+    s.tip_len = 0u16
+}
+
+/// Copies only the item-stack fields from `src` into `dst`, keeping `dst`'s slot identity and flags.
+@budget(max_heap_allocs: 0)
+pub fn slot_copy_item_from(mut dst: SlotSnapshot, src: SlotSnapshot) {
+    if slot_is_empty(src) {
+        slot_clear_item(mut dst)
+        return
+    }
+    let slot_flags: u32 = dst.flags & (~SLOT_ITEM_FLAG_MASK)
+    let item_flags: u32 = src.flags & SLOT_ITEM_FLAG_MASK
+    dst.flags = slot_flags | item_flags
+    dst.item_hash = src.item_hash
+    dst.eq_id = src.eq_id
+    dst.meta_id = src.meta_id
+    dst.count = src.count
+    dst.stack_max_stack = src.stack_max_stack
+    let eff: u32 = slot_max_for_item(dst, src)
+    dst.max_stack = if eff > 0u32 { eff } else { src.max_stack }
+    dst.raw_id = src.raw_id
+    dst.creative_pos = src.creative_pos
+    dst.start_rank = src.start_rank
+    dst.end_rank = src.end_rank
+    dst.damage = src.damage
+    dst.dye_rgb = src.dye_rgb
+    dst.name_off = src.name_off
+    dst.name_len = src.name_len
+    dst.tip_off = src.tip_off
+    dst.tip_len = src.tip_len
+}
+
+/// Returns `true` when `a` and `b` are both non-empty and satisfy `isSameItemSameComponents`.
+@budget(max_heap_allocs: 0)
+pub fn slot_same_item_same_components(a: SlotSnapshot, b: SlotSnapshot) -> bool {
+    !slot_is_empty(a) && !slot_is_empty(b) && a.item_hash == b.item_hash && a.eq_id != 0u64 && a.eq_id == b.eq_id
+}
+
+/// Returns `true` when `dst` is structurally allowed to receive `src`'s item stack.
+@budget(max_heap_allocs: 0)
+pub fn slot_may_place_item(dst: SlotSnapshot, src: SlotSnapshot) -> bool {
+    let blocked: u32 = SLOT_F_FAKE | SLOT_F_RESULT | SLOT_F_NON_INTERACTIVE | SLOT_F_DESTROY_ITEM | SLOT_F_CREATIVE_PICKER
+    if (dst.flags & blocked) != 0u32 {
+        return false
+    }
+    if (dst.flags & SLOT_F_MAY_PLACE_GENERIC) == 0u32 {
+        return false
+    }
+    if !slot_is_empty(src) && (dst.flags & SLOT_F_SHULKER_SLOT) != 0u32 && (src.flags & SLOT_F_NO_SHULKER_NEST) != 0u32 {
+        return false
+    }
+    true
+}
+
+/// Snapshot of the currently open container screen's geometry and metadata.
+@derive(Copy, Eq)
+pub struct ScreenSnapshot {
+    /// Monotonic non-zero screen-instance generation (`0` when closed).
+    pub screen_gen: u64
+    /// `AbstractContainerMenu.containerId`.
+    pub container_id: i32
+    /// `AbstractContainerMenu.getStateId()`.
+    pub state_id: i32
+    /// Canonical `xxh64("ns:path", 0)` of `MenuType` (`0` when unregistered).
+    pub menu_type_hash: u64
+    /// Logical viewport width in GUI pixels.
+    pub screen_w: i32
+    /// Logical viewport height in GUI pixels.
+    pub screen_h: i32
+    /// `AbstractContainerScreen.leftPos`.
+    pub left_pos: i32
+    /// `AbstractContainerScreen.topPos`.
+    pub top_pos: i32
+    /// `AbstractContainerScreen.imageWidth`.
+    pub image_w: i32
+    /// `AbstractContainerScreen.imageHeight`.
+    pub image_h: i32
+    /// Hovered slot index in `menu.slots`, or `-1` when none.
+    pub hovered_slot: i32
+    /// Bitmask of `SCREEN_F_*` flags.
+    pub flags: u32
+    /// `true` when the cursor is currently carrying a non-empty stack.
+    pub has_carried: bool
+}
+
+/// Returns a closed/empty `ScreenSnapshot`.
+@budget(max_heap_allocs: 0)
+pub fn screen_snapshot_empty() -> ScreenSnapshot {
+    ScreenSnapshot {
+        screen_gen: 0u64
+        container_id: 0i32
+        state_id: 0i32
+        menu_type_hash: 0u64
+        screen_w: 0i32
+        screen_h: 0i32
+        left_pos: 0i32
+        top_pos: 0i32
+        image_w: 176i32
+        image_h: 166i32
+        hovered_slot: -1i32
+        flags: 0u32
+        has_carried: false
+    }
+}
+
+/// One queued client-side `MenuWrite.menu_click` action.
+@derive(Copy, Eq)
+pub struct ClickAction {
+    /// Target slot index in `menu.slots`.
+    pub slot: i32
+    /// Mouse button (`0` left, `1` right for bundle swap).
+    pub button: i32
+    /// `marrow.MENU_CLICK_*` kind (always `MENU_CLICK_PICKUP` for survival ops).
+    pub kind: u32
+    /// Whether to trigger `SoundTracker` when this click is dispatched.
+    pub play_sound: bool
+}
+
+/// Returns an idle `ClickAction`.
+@budget(max_heap_allocs: 0)
+pub fn click_action_empty() -> ClickAction {
+    ClickAction {
+        slot: -1i32
+        button: MOUSE_LEFT
+        kind: marrow.MENU_CLICK_PICKUP
+        play_sound: false
+    }
+}
+
+/// One queued creative-mode slot assignment (`ClientCreativeOperator`).
+@derive(Copy, Eq)
+pub struct CreativeSetAction {
+    /// Destination `inventoryMenu` slot index (`SlotWrapper.target.index`).
+    pub dst_menu_slot: u16
+    /// Source `inventoryMenu` slot index supplying the stack's components (`0xFFFF` = clear to empty).
+    pub src_menu_slot: u16
+    /// Resulting stack count (`0` = empty).
+    pub count: u32
+    /// Whether to trigger `SoundTracker` when dispatched.
+    pub play_sound: bool
+}
+
+/// Returns an empty `CreativeSetAction`.
+@budget(max_heap_allocs: 0)
+pub fn creative_set_action_empty() -> CreativeSetAction {
+    CreativeSetAction {
+        dst_menu_slot: 0u16
+        src_menu_slot: 0xFFFFu16
+        count: 0u32
+        play_sound: false
+    }
+}
+
+/// One client-side UI sound cue emitted by `SoundTracker`.
+@derive(Copy, Eq)
+pub struct SoundCue {
+    /// `xxh64("ns:path", 0)` of the configured `SoundEvent`.
+    pub sound_hash: u64
+    /// `0` when overlap is allowed, or `SOUND_VOICE_ID` to stop the previous sound.
+    pub voice_id: u64
+    /// Volume in `[0.0, 1.0]`.
+    pub volume: f32
+    /// Pitch in `[0.5, 2.0]`.
+    pub pitch: f32
+}
+
+/// Active mode of the in-GUI button/policy/slot-ignore editor overlay (session-only).
+@derive(Copy, Eq)
+pub enum EditorMode {
+    /// Editor overlay is closed.
+    Closed
+    /// `SelectorScreen`: choose container or player button group, or toggle `showButtons`.
+    Selector
+    /// `ContainerEditorScreen`: edit the container button group and ignored slots.
+    EditContainer
+    /// `PlayerEditorScreen`: edit the player-inventory button group and ignored slots.
+    EditPlayer
+}
+
+/// Active confirmation modal inside `EditorScreen`.
+@derive(Copy, Eq)
+pub enum ConfirmKind {
+    /// No confirmation dialog is open.
+    None
+    /// Confirm saving current offset as global `layoutOffset`.
+    SaveAsDefault
+    /// Confirm splitting the active policy onto the lowest-level class.
+    SplitPolicyClass
+    /// Confirm splitting the active policy with the current inventory title.
+    SplitPolicyTitle
+}
+
+/// ASCII lowercase helper for a single byte.
+@budget(max_heap_allocs: 0)
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+/// Zero-allocation ASCII case-insensitive equality for two strings.
+@budget(max_heap_allocs: 0)
+pub fn ascii_eq_ci(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if ab.len() != bb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < ab.len() {
+        if ascii_lower(ab[i]) != ascii_lower(bb[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Zero-allocation ASCII case-insensitive comparison of two byte slices (`-1`, `0`, `1`).
+@budget(max_heap_allocs: 0)
+pub fn bytes_cmp_ci(a: [u8], b: [u8]) -> i32 {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0u64
+    while i < n {
+        let ca: u8 = ascii_lower(a[i])
+        let cb: u8 = ascii_lower(b[i])
+        if ca < cb {
+            return -1i32
+        }
+        if ca > cb {
+            return 1i32
+        }
+        i += 1u64
+    }
+    if a.len() < b.len() {
+        -1i32
+    } else if a.len() > b.len() {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+/// Zero-allocation lexicographic byte comparison of two strings (`-1`, `0`, `1`).
+@budget(max_heap_allocs: 0)
+pub fn str_cmp(a: str, b: str) -> i32 {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let n: u64 = if ab.len() < bb.len() { ab.len() } else { bb.len() }
+    let i: u64 = 0u64
+    while i < n {
+        if ab[i] < bb[i] {
+            return -1i32
+        }
+        if ab[i] > bb[i] {
+            return 1i32
+        }
+        i += 1u64
+    }
+    if ab.len() < bb.len() {
+        -1i32
+    } else if ab.len() > bb.len() {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+/// Validates a Minecraft `Identifier` (`[a-z0-9_.-]+:[a-z0-9_./-]+` or bare `[a-z0-9_./-]+`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_identifier(s: str) -> bool {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    if n == 0u64 || n > 256u64 {
+        return false
+    }
+    let colon: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        if b[i] == ':' {
+            if colon != n {
+                return false
+            }
+            colon = i
+        }
+        i += 1u64
+    }
+    let path_start: u64 = if colon == n { 0u64 } else { colon + 1u64 }
+    if colon != n {
+        if colon == 0u64 {
+            return false
+        }
+        let j: u64 = 0u64
+        while j < colon {
+            if !is_valid_ns_char(b[j]) {
+                return false
+            }
+            j += 1u64
+        }
+    }
+    if path_start >= n {
+        return false
+    }
+    let k: u64 = path_start
+    while k < n {
+        if !is_valid_path_char(b[k]) {
+            return false
+        }
+        k += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_valid_ns_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_valid_path_char(c: u8) -> bool {
+    is_valid_ns_char(c) || c == '/'
+}
+
+/// Normalizes a valid identifier by prepending `"minecraft:"` when no namespace is present.
+pub fn normalize_identifier(s: str) -> str {
+    let trimmed: str = s.trim()
+    if trimmed.contains(":") {
+        trimmed
+    } else {
+        "minecraft:$trimmed"
+    }
+}
+
+/// Returns `true` when `s` contains only ASCII whitespace or is empty.
+@budget(max_heap_allocs: 0)
+pub fn str_is_blank(s: str) -> bool {
+    let b: [u8] = s
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}

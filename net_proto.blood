@@ -1,0 +1,1228 @@
+namespace clientsort
+
+// Binary wire codecs (matching upstream `StreamCodec` VarInt / VarIntArray /
+// UTF-8 / Bool / Int32-BE layouts with strict bounds), server-authoritative
+// `NetC2s` validation & atomic execution, per-player rate limiting, and
+// client-side `NetS2c` completion/fallback tracking.
+
+/// Protocol version advertised in the optional `hello` capability handshake.
+pub const NET_PROTOCOL_VERSION: u32 = 1u32
+/// C2S capability-probe channel (replaces loader-specific `canSend` query).
+pub const CH_HELLO_C2S: str = "clientsort:hello_c2s"
+/// S2C capability-probe reply channel.
+pub const CH_HELLO_S2C: str = "clientsort:hello_s2c"
+/// C2S collect payload channel (matches upstream `CollectPayload.ID`).
+pub const CH_COLLECT_C2S: str = "clientsort:collect_c2s"
+/// S2C collect result channel (matches upstream `CollectResultPayload.ID`).
+pub const CH_COLLECT_RESULT_S2C: str = "clientsort:collect_result_s2c"
+/// C2S sort payload channel (matches upstream `SortPayload.ID`).
+pub const CH_SORT_C2S: str = "clientsort:sort_c2s"
+/// S2C sort result channel (matches upstream `SortResultPayload.ID`).
+pub const CH_SORT_RESULT_S2C: str = "clientsort:sort_result_s2c"
+/// C2S stack-fill payload channel (matches upstream `StackFillPayload.ID`).
+pub const CH_STACK_FILL_C2S: str = "clientsort:stack_fill_c2s"
+/// S2C stack-fill result channel (matches upstream `StackFillResultPayload.ID`).
+pub const CH_STACK_FILL_RESULT_S2C: str = "clientsort:stack_fill_result_s2c"
+/// C2S transfer payload channel (matches upstream `TransferPayload.ID`).
+pub const CH_TRANSFER_C2S: str = "clientsort:transfer_c2s"
+/// S2C transfer result channel (matches upstream `TransferResultPayload.ID`).
+pub const CH_TRANSFER_RESULT_S2C: str = "clientsort:transfer_result_s2c"
+
+/// Maximum slots in a single C2S `slotIds` / `srcSlotIds` / `dstSlotIds` array.
+pub const NET_MAX_SLOT_ARRAY: u64 = 512u64
+/// Maximum integers in a single C2S `SortPayload.slotMapping` (`2 * 512`).
+pub const NET_MAX_SLOT_MAPPING: u64 = 1024u64
+/// Maximum UTF-8 bytes in `CollectPayload.id`.
+pub const NET_MAX_REQ_ID_BYTES: u64 = 64u64
+/// Maximum UTF-8 bytes in an S2C result `message`.
+pub const NET_MAX_MSG_BYTES: u64 = 512u64
+/// Maximum encoded packet byte length accepted by any decoder.
+pub const NET_MAX_PACKET_BYTES: u64 = 8192u64
+/// Maximum inbound packets drained per channel per hook invocation.
+pub const NET_MAX_DRAIN_PER_HOOK: u32 = 16u32
+/// Per-player rate-limit window in milliseconds.
+pub const RATE_LIMIT_WINDOW_MS: u64 = 1000u64
+/// Maximum server-accelerated C2S operations allowed per player per window.
+pub const RATE_LIMIT_MAX_OPS: u32 = 20u32
+/// Maximum tracked players in `ServerRateLimiter`.
+pub const RATE_LIMIT_MAX_PLAYERS: u64 = 256u64
+
+/// Decoded `clientsort:hello_s2c` payload.
+@derive(Copy, Eq)
+pub struct HelloS2c {
+    /// Server protocol version.
+    pub version: u32
+    /// `true` when the server can execute live server-accelerated menu operations.
+    pub accel_ready: bool
+}
+
+/// Decoded `clientsort:collect_c2s` payload.
+pub struct CollectPayload {
+    /// Target `AbstractContainerMenu.containerId`.
+    pub container_id: i32
+    /// Menu slot IDs to merge partial stacks within.
+    pub slot_ids: Vec<i32>
+    /// Client correlation identifier.
+    pub id: str
+}
+
+/// Decoded `clientsort:collect_result_s2c` payload.
+pub struct CollectResultPayload {
+    /// Wire result code (`PayloadResult`).
+    pub result: i32
+    /// Optional diagnostic message.
+    pub message: str
+    /// Correlation identifier echoed from `CollectPayload.id`.
+    pub id: str
+}
+
+/// Decoded `clientsort:sort_c2s` payload.
+pub struct SortPayload {
+    /// Target `AbstractContainerMenu.containerId`.
+    pub container_id: i32
+    /// Flat `[from0, to0, from1, to1, ...]` bijection pairs.
+    pub slot_mapping: Vec<i32>
+}
+
+/// Decoded `clientsort:stack_fill_c2s` or `clientsort:transfer_c2s` payload.
+pub struct DirectionalPayload {
+    /// Target `AbstractContainerMenu.containerId`.
+    pub container_id: i32
+    /// Source menu slot IDs.
+    pub src_slot_ids: Vec<i32>
+    /// Destination menu slot IDs.
+    pub dst_slot_ids: Vec<i32>
+    /// Whether to scan `src_slot_ids` in reverse order.
+    pub reversed: bool
+}
+
+/// Decoded `sort_result_s2c`, `stack_fill_result_s2c`, or `transfer_result_s2c` payload.
+pub struct OpResultPayload {
+    /// Wire result code (`PayloadResult`).
+    pub result: i32
+    /// Optional diagnostic message.
+    pub message: str
+}
+
+// ---------------------------------------------------------------------------
+// Wire encoders / decoders (strict, fail-closed, no trailing bytes)
+// ---------------------------------------------------------------------------
+
+/// Encodes `hello_c2s` (`[version: u32 BE]`).
+@budget(max_heap_allocs: 0)
+pub fn encode_hello_c2s(version: u32) -> [u8; 4] {
+    [
+        ((version >> 24u32) & 0xFFu32).to_u8(),
+        ((version >> 16u32) & 0xFFu32).to_u8(),
+        ((version >> 8u32) & 0xFFu32).to_u8(),
+        (version & 0xFFu32).to_u8(),
+    ]
+}
+
+/// Decodes `hello_c2s`.
+@budget(max_heap_allocs: 0)
+pub fn decode_hello_c2s(raw: [u8]) -> Option<u32> {
+    if raw.len() != 4u64 {
+        return .None
+    }
+    .Some(read_u32_be(raw, 0u64))
+}
+
+/// Encodes `hello_s2c` (`[version: u32 BE, accel_ready: u8]`).
+@budget(max_heap_allocs: 0)
+pub fn encode_hello_s2c(p: HelloS2c) -> [u8; 5] {
+    [
+        ((p.version >> 24u32) & 0xFFu32).to_u8(),
+        ((p.version >> 16u32) & 0xFFu32).to_u8(),
+        ((p.version >> 8u32) & 0xFFu32).to_u8(),
+        (p.version & 0xFFu32).to_u8(),
+        if p.accel_ready { 1u8 } else { 0u8 },
+    ]
+}
+
+/// Decodes `hello_s2c`.
+@budget(max_heap_allocs: 0)
+pub fn decode_hello_s2c(raw: [u8]) -> Option<HelloS2c> {
+    if raw.len() != 5u64 || (raw[4u64] != 0u8 && raw[4u64] != 1u8) {
+        return .None
+    }
+    .Some(HelloS2c {
+        version: read_u32_be(raw, 0u64)
+        accel_ready: raw[4u64] == 1u8
+    })
+}
+
+/// Encodes `CollectPayload` (returns `.None` if bounds are exceeded).
+pub fn encode_collect_c2s(container_id: i32, slot_ids: [i32], id: str) -> Option<Vec<u8>> {
+    if slot_ids.len() > NET_MAX_SLOT_ARRAY || id.len() > NET_MAX_REQ_ID_BYTES {
+        return .None
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64 + slot_ids.len() * 2u64 + id.len())
+    write_varint(mut b, container_id)
+    write_varint_array(mut b, slot_ids)
+    write_utf8(mut b, id)
+    if b.len() > NET_MAX_PACKET_BYTES {
+        return .None
+    }
+    .Some(std.bytes.Bytes.into_vec(move b))
+}
+
+/// Decodes `CollectPayload` strictly (rejects truncation, overlong VarInts, bad UTF-8, trailing bytes).
+pub fn decode_collect_c2s(raw: [u8]) -> Option<CollectPayload> {
+    if raw.len() == 0u64 || raw.len() > NET_MAX_PACKET_BYTES {
+        return .None
+    }
+    let pos: u64 = 0u64
+    let .Some(cid) = read_varint(raw, mut pos) else { return .None }
+    let .Some(ids) = read_varint_array(raw, mut pos, NET_MAX_SLOT_ARRAY) else { return .None }
+    let .Some(id) = read_utf8(raw, mut pos, NET_MAX_REQ_ID_BYTES) else { return .None }
+    if pos != raw.len() {
+        return .None
+    }
+    .Some(CollectPayload { container_id: cid, slot_ids: move ids, id: move id })
+}
+
+/// Encodes `CollectResultPayload`.
+pub fn encode_collect_result_s2c(result: PayloadResult, message: str, id: str) -> Option<Vec<u8>> {
+    if id.len() > NET_MAX_REQ_ID_BYTES {
+        return .None
+    }
+    let msg: str = truncate_utf8(message, NET_MAX_MSG_BYTES)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64 + msg.len() + id.len())
+    write_i32_be(mut b, payload_result_code(result))
+    write_utf8(mut b, msg)
+    write_utf8(mut b, id)
+    .Some(std.bytes.Bytes.into_vec(move b))
+}
+
+/// Decodes `CollectResultPayload`.
+pub fn decode_collect_result_s2c(raw: [u8]) -> Option<CollectResultPayload> {
+    if raw.len() < 6u64 || raw.len() > NET_MAX_PACKET_BYTES {
+        return .None
+    }
+    let pos: u64 = 0u64
+    let .Some(code) = read_i32_be(raw, mut pos) else { return .None }
+    let .Some(msg) = read_utf8(raw, mut pos, NET_MAX_MSG_BYTES) else { return .None }
+    let .Some(id) = read_utf8(raw, mut pos, NET_MAX_REQ_ID_BYTES) else { return .None }
+    if pos != raw.len() {
+        return .None
+    }
+    .Some(CollectResultPayload { result: code, message: move msg, id: move id })
+}
+
+/// Encodes `SortPayload`.
+pub fn encode_sort_c2s(container_id: i32, slot_mapping: [i32]) -> Option<Vec<u8>> {
+    if slot_mapping.len() > NET_MAX_SLOT_MAPPING {
+        return .None
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64 + slot_mapping.len() * 2u64)
+    write_varint(mut b, container_id)
+    write_varint_array(mut b, slot_mapping)
+    if b.len() > NET_MAX_PACKET_BYTES {
+        return .None
+    }
+    .Some(std.bytes.Bytes.into_vec(move b))
+}
+
+/// Decodes `SortPayload`.
+pub fn decode_sort_c2s(raw: [u8]) -> Option<SortPayload> {
+    if raw.len() == 0u64 || raw.len() > NET_MAX_PACKET_BYTES {
+        return .None
+    }
+    let pos: u64 = 0u64
+    let .Some(cid) = read_varint(raw, mut pos) else { return .None }
+    let .Some(map) = read_varint_array(raw, mut pos, NET_MAX_SLOT_MAPPING) else { return .None }
+    if pos != raw.len() {
+        return .None
+    }
+    .Some(SortPayload { container_id: cid, slot_mapping: move map })
+}
+
+/// Encodes `StackFillPayload` or `TransferPayload`.
+pub fn encode_directional_c2s(
+    container_id: i32,
+    src_slot_ids: [i32],
+    dst_slot_ids: [i32],
+    reversed: bool,
+) -> Option<Vec<u8>> {
+    if src_slot_ids.len() > NET_MAX_SLOT_ARRAY || dst_slot_ids.len() > NET_MAX_SLOT_ARRAY {
+        return .None
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64 + (src_slot_ids.len() + dst_slot_ids.len()) * 2u64)
+    write_varint(mut b, container_id)
+    write_varint_array(mut b, src_slot_ids)
+    write_varint_array(mut b, dst_slot_ids)
+    b.push_byte(if reversed { 1u8 } else { 0u8 })
+    if b.len() > NET_MAX_PACKET_BYTES {
+        return .None
+    }
+    .Some(std.bytes.Bytes.into_vec(move b))
+}
+
+/// Decodes `StackFillPayload` or `TransferPayload`.
+pub fn decode_directional_c2s(raw: [u8]) -> Option<DirectionalPayload> {
+    if raw.len() == 0u64 || raw.len() > NET_MAX_PACKET_BYTES {
+        return .None
+    }
+    let pos: u64 = 0u64
+    let .Some(cid) = read_varint(raw, mut pos) else { return .None }
+    let .Some(src) = read_varint_array(raw, mut pos, NET_MAX_SLOT_ARRAY) else { return .None }
+    let .Some(dst) = read_varint_array(raw, mut pos, NET_MAX_SLOT_ARRAY) else { return .None }
+    if pos >= raw.len() {
+        return .None
+    }
+    let rb: u8 = raw[pos]
+    pos += 1u64
+    if (rb != 0u8 && rb != 1u8) || pos != raw.len() {
+        return .None
+    }
+    .Some(DirectionalPayload {
+        container_id: cid
+        src_slot_ids: move src
+        dst_slot_ids: move dst
+        reversed: rb == 1u8
+    })
+}
+
+/// Encodes `SortResultPayload`, `StackFillResultPayload`, or `TransferResultPayload`.
+pub fn encode_op_result_s2c(result: PayloadResult, message: str) -> Vec<u8> {
+    let msg: str = truncate_utf8(message, NET_MAX_MSG_BYTES)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(12u64 + msg.len())
+    write_i32_be(mut b, payload_result_code(result))
+    write_utf8(mut b, msg)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes `SortResultPayload`, `StackFillResultPayload`, or `TransferResultPayload`.
+pub fn decode_op_result_s2c(raw: [u8]) -> Option<OpResultPayload> {
+    if raw.len() < 5u64 || raw.len() > NET_MAX_PACKET_BYTES {
+        return .None
+    }
+    let pos: u64 = 0u64
+    let .Some(code) = read_i32_be(raw, mut pos) else { return .None }
+    let .Some(msg) = read_utf8(raw, mut pos, NET_MAX_MSG_BYTES) else { return .None }
+    if pos != raw.len() {
+        return .None
+    }
+    .Some(OpResultPayload { result: code, message: move msg })
+}
+
+// ---------------------------------------------------------------------------
+// Per-player server rate limiter
+// ---------------------------------------------------------------------------
+
+/// One tracked player's sliding-window rate-limit entry.
+@derive(Copy, Eq)
+pub struct RateEntry {
+    /// Player entity ID.
+    pub player_id: u32
+    /// Window start monotonic timestamp in ms.
+    pub window_start_ms: u64
+    /// Operations consumed in the current window.
+    pub count: u32
+}
+
+/// Bounded per-player C2S rate limiter.
+pub struct ServerRateLimiter {
+    /// Active player entries (capped at `RATE_LIMIT_MAX_PLAYERS`).
+    pub entries: Vec<RateEntry>
+}
+
+/// Creates an empty `ServerRateLimiter`.
+pub fn rate_limiter_new() -> ServerRateLimiter {
+    ServerRateLimiter { entries: Vec.new<RateEntry>() }
+}
+
+/// Clears all tracked players (e.g. on world load/shutdown).
+pub fn rate_limiter_clear(mut rl: ServerRateLimiter) {
+    rl.entries.clear()
+}
+
+/// Removes `player_id` on disconnect (`on_player_leave`).
+pub fn rate_limiter_remove(mut rl: ServerRateLimiter, player_id: u32) {
+    let n: u64 = rl.entries.len()
+    let i: u64 = 0u64
+    while i < n {
+        if rl.entries[i].player_id == player_id {
+            rl.entries[i] = rl.entries[n - 1u64]
+            let _ = try { rl.entries.pop()? } catch { NotFound { .. } => RateEntry { player_id: 0u32, window_start_ms: 0u64, count: 0u32 } }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Consumes 1 operation token for `player_id` at `now_ms`; returns `false` when rate-limited or `player_id == 0`.
+pub fn rate_limiter_allow(mut rl: ServerRateLimiter, player_id: u32, now_ms: u64) -> bool {
+    if player_id == 0u32 {
+        return false
+    }
+    let i: u64 = 0u64
+    let oldest_idx: u64 = 0u64
+    let oldest_ms: u64 = std.u64.MAX
+    while i < rl.entries.len() {
+        let e: RateEntry = rl.entries[i]
+        if e.player_id == player_id {
+            if now_ms < e.window_start_ms || now_ms - e.window_start_ms >= RATE_LIMIT_WINDOW_MS {
+                rl.entries[i] = RateEntry { player_id, window_start_ms: now_ms, count: 1u32 }
+                return true
+            }
+            if e.count >= RATE_LIMIT_MAX_OPS {
+                return false
+            }
+            rl.entries[i].count = e.count + 1u32
+            return true
+        }
+        if e.window_start_ms < oldest_ms {
+            oldest_ms = e.window_start_ms
+            oldest_idx = i
+        }
+        i += 1u64
+    }
+    let fresh: RateEntry = RateEntry { player_id, window_start_ms: now_ms, count: 1u32 }
+    if rl.entries.len() < RATE_LIMIT_MAX_PLAYERS {
+        rl.entries.push(fresh)
+        true
+    } else if now_ms >= oldest_ms && now_ms - oldest_ms >= RATE_LIMIT_WINDOW_MS {
+        rl.entries[oldest_idx] = fresh
+        true
+    } else {
+        false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Server-authoritative validation & atomic execution
+// ---------------------------------------------------------------------------
+
+/// Verified server-side caller and open-menu context for one `NetC2s` request.
+pub struct ServerCallerCtx {
+    /// Acting `ServerPlayer` entity ID (`0` rejected).
+    pub player_id: u32
+    /// `player.isAlive()` and not dead.
+    pub alive: bool
+    /// `player.gameMode() == GameType.SPECTATOR`.
+    pub is_spectator: bool
+    /// `true` when the player has a valid open menu.
+    pub menu_open: bool
+    /// `player.inventoryMenu.containerId` (typically `0`).
+    pub inv_container_id: i32
+    /// `player.containerMenu.containerId`.
+    pub open_container_id: i32
+    /// `menu.stillValid(player)`.
+    pub still_valid: bool
+    /// `true` when caller is within interaction reach (or menu is player inventory).
+    pub in_reach: bool
+    /// `true` when caller and backing container are in the same dimension.
+    pub same_dim: bool
+    /// `server.isDedicatedServer()`.
+    pub is_dedicated_server: bool
+    /// Monotonic server timestamp in ms.
+    pub now_ms: u64
+    /// Reference class name for non-player container slots (`getObj(container, menu)`).
+    pub container_class: str
+    /// Optional timestamp string for auto-blacklist audit records.
+    pub timestamp_str: str
+}
+
+/// Outcome of a server-side `NetC2s` operation.
+pub struct ServerOpOutcome {
+    /// Result code to reply to the client.
+    pub result: PayloadResult
+    /// Diagnostic message (empty on success).
+    pub message: str
+    /// `true` when `ServerConfig.class_policies` was auto-updated and must be saved.
+    pub config_dirty: bool
+}
+
+/// Checks caller state, spectator mode, container ID, `stillValid`, reach, dimension, and rate limit.
+pub fn server_check_caller(
+    ctx: ServerCallerCtx,
+    req_container_id: i32,
+    mut rl: ServerRateLimiter,
+) -> Option<ServerOpOutcome> {
+    if ctx.player_id == 0u32 {
+        return .Some(srv_fail(.InvalidData, "Missing sender player ID."))
+    }
+    if !rate_limiter_allow(mut rl, ctx.player_id, ctx.now_ms) {
+        return .Some(srv_fail(.InvalidData, "Rate limit exceeded."))
+    }
+    if !ctx.alive {
+        return .Some(srv_fail(.InvalidData, "Player is not alive."))
+    }
+    if ctx.is_spectator {
+        return .Some(srv_fail(.UnsupportedOp, "This operation is not available in spectator mode."))
+    }
+    if !ctx.menu_open {
+        return .Some(srv_fail(.InvalidData, "No container menu is open."))
+    }
+    if req_container_id != ctx.inv_container_id && req_container_id != ctx.open_container_id {
+        return .Some(srv_fail(.InvalidData, "Container ID does not match player inventory or open container."))
+    }
+    if !ctx.same_dim || !ctx.in_reach || !ctx.still_valid {
+        return .Some(srv_fail(.InvalidData, "Container is no longer valid or within reach for the player."))
+    }
+    .None
+}
+
+/// Validates a post-mutation `(expected, actual)` stack pair per upstream `PayloadHandler.validate`.
+/// Returns `(should_log, should_abort_and_blacklist)`.
+@budget(max_heap_allocs: 0)
+pub fn server_check_post_result(
+    scfg: ServerConfig,
+    is_dedicated: bool,
+    expected: SlotSnapshot,
+    actual: SlotSnapshot,
+) -> (bool, bool) {
+    let want_log: bool = scfg.always_log_unexpected_results || (is_dedicated && scfg.validation_active_server)
+    let want_err: bool = is_dedicated && scfg.validation_active_server
+    let invalid: bool = false
+    if scfg.validate_item_type {
+        if !slot_is_empty(expected) && !slot_is_empty(actual) {
+            if !slot_same_item_same_components(expected, actual) {
+                invalid = true
+            }
+        }
+    }
+    if scfg.validate_stack_size {
+        let ec: u32 = if slot_is_empty(expected) { 0u32 } else { expected.count }
+        let ac: u32 = if slot_is_empty(actual) { 0u32 } else { actual.count }
+        let diff: u32 = if ec > ac { ec - ac } else { ac - ec }
+        let thresh: u32 = clamp_i32(scfg.validate_stack_size_threshold, 1i32, 1000000i32).to_u32()
+        if diff > 0u32 && diff >= thresh {
+            invalid = true
+        }
+    }
+    if !invalid {
+        return (false, false)
+    }
+    (want_log, want_err)
+}
+
+/// Records an automatic `ServerClassPolicy` blacklist entry for `op` on `class_name`.
+pub fn server_auto_blacklist(
+    mut scfg: ServerConfig,
+    class_name: str,
+    op: Operation,
+    timestamp_str: str,
+    reason: str,
+) {
+    let keep_sort: bool = op != .Sort
+    let keep_fill: bool = op != .StackFill
+    let keep_xfer: bool = op != .Transfer && op != .MatchTransfer
+    merge_server_policy(
+        mut scfg.class_policies,
+        class_name,
+        keep_sort,
+        keep_fill,
+        keep_xfer,
+        timestamp_str,
+        reason,
+    )
+}
+
+/// Validates and executes a server-side `CollectPayload` on `menu_slots` (bounds checked BEFORE policy lookup).
+pub fn server_exec_collect(
+    ctx: ServerCallerCtx,
+    scfg: ServerConfig,
+    ancestors: [str],
+    mut rl: ServerRateLimiter,
+    payload: CollectPayload,
+    mut menu_slots: [SlotSnapshot],
+) -> ServerOpOutcome {
+    if server_check_caller(ctx, payload.container_id, mut rl) is .Some(err) {
+        return err
+    }
+    if validate_slot_array(menu_slots, payload.slot_ids.view_of()) is .Some(msg) {
+        return srv_fail(.InvalidData, msg)
+    }
+    let first: SlotSnapshot = menu_slots[payload.slot_ids[0u64].to_u64()]
+    if (first.flags & SLOT_F_PLAYER_INV) == 0u32 {
+        if !server_policy_allows(scfg.class_policies.view_of(), ctx.container_class, ancestors, .Sort) {
+            return srv_fail(.UnsupportedOp, "Server policy disallows sorting this container.")
+        }
+    }
+    let n: u64 = payload.slot_ids.len()
+    let ii: u64 = n
+    while ii > 0u64 {
+        ii -= 1u64
+        let si: u64 = payload.slot_ids[ii].to_u64()
+        let src: SlotSnapshot = menu_slots[si]
+        if slot_is_empty(src) || !slot_may_place_item(src, src) {
+            continue
+        }
+        let smax: u32 = slot_max_for_item(src, src)
+        if src.count >= smax {
+            continue
+        }
+        let j: u64 = 0u64
+        while j < ii && src.count > 0u32 {
+            let di: u64 = payload.slot_ids[j].to_u64()
+            let dst: SlotSnapshot = menu_slots[di]
+            if !slot_is_empty(dst)
+                && slot_may_place_item(dst, src)
+                && slot_same_item_same_components(src, dst)
+            {
+                let dmax: u32 = slot_max_for_item(dst, src)
+                if dst.count < dmax {
+                    let room: u32 = dmax - dst.count
+                    let delta: u32 = if room < src.count { room } else { src.count }
+                    src.count -= delta
+                    dst.count += delta
+                    menu_slots[di] = dst
+                }
+            }
+            j += 1u64
+        }
+        if src.count == 0u32 {
+            slot_clear_item(mut src)
+        }
+        menu_slots[si] = src
+    }
+    srv_ok()
+}
+
+/// Validates and atomically executes a server-side `SortPayload` bijection on `menu_slots`.
+///
+/// Every slot pair (bounds, same container, bijection, `mayPickup`, `mayPlace(dst, src)`,
+/// `src.count <= dst.max_stack`) is validated BEFORE any slot is mutated.
+pub fn server_exec_sort(
+    ctx: ServerCallerCtx,
+    scfg: ServerConfig,
+    ancestors: [str],
+    mut rl: ServerRateLimiter,
+    payload: SortPayload,
+    mut menu_slots: [SlotSnapshot],
+) -> ServerOpOutcome {
+    if server_check_caller(ctx, payload.container_id, mut rl) is .Some(err) {
+        return err
+    }
+    let mapping: [i32] = payload.slot_mapping.view_of()
+    if validate_slot_mapping(menu_slots, mapping) is .Some(msg) {
+        return srv_fail(.InvalidData, msg)
+    }
+    let first: SlotSnapshot = menu_slots[mapping[0u64].to_u64()]
+    if (first.flags & SLOT_F_PLAYER_INV) == 0u32 {
+        if !server_policy_allows(scfg.class_policies.view_of(), ctx.container_class, ancestors, .Sort) {
+            return srv_fail(.UnsupportedOp, "Server policy disallows sorting this container.")
+        }
+    }
+    // Pre-validate every item placement and snapshot source stacks for atomic apply.
+    let pairs: u64 = mapping.len() / 2u64
+    let snap: Vec<SlotSnapshot> = Vec.with_capacity<SlotSnapshot>(pairs)
+    let i: u64 = 0u64
+    while i < pairs {
+        let si: u64 = mapping[i * 2u64].to_u64()
+        let di: u64 = mapping[i * 2u64 + 1u64].to_u64()
+        let src: SlotSnapshot = menu_slots[si]
+        let dst: SlotSnapshot = menu_slots[di]
+        if si != di && !slot_is_empty(src) {
+            if !slot_may_place_item(dst, src) || src.count > slot_max_for_item(dst, src) {
+                return srv_fail(.InconsistentState, "Source item cannot be placed in destination slot.")
+            }
+        }
+        snap.push(src)
+        i += 1u64
+    }
+    i = 0u64
+    while i < pairs {
+        let si: u64 = mapping[i * 2u64].to_u64()
+        let di: u64 = mapping[i * 2u64 + 1u64].to_u64()
+        if si != di {
+            let dst: SlotSnapshot = menu_slots[di]
+            slot_copy_item_from(mut dst, snap[i])
+            menu_slots[di] = dst
+        }
+        i += 1u64
+    }
+    srv_ok()
+}
+
+/// Validates and executes a server-side `StackFillPayload` on `menu_slots`.
+pub fn server_exec_stack_fill(
+    ctx: ServerCallerCtx,
+    scfg: ServerConfig,
+    ancestors: [str],
+    mut rl: ServerRateLimiter,
+    payload: DirectionalPayload,
+    mut menu_slots: [SlotSnapshot],
+) -> ServerOpOutcome {
+    server_exec_directional(ctx, scfg, ancestors, mut rl, payload, .StackFill, mut menu_slots)
+}
+
+/// Validates and executes a server-side `TransferPayload` on `menu_slots`.
+pub fn server_exec_transfer(
+    ctx: ServerCallerCtx,
+    scfg: ServerConfig,
+    ancestors: [str],
+    mut rl: ServerRateLimiter,
+    payload: DirectionalPayload,
+    mut menu_slots: [SlotSnapshot],
+) -> ServerOpOutcome {
+    server_exec_directional(ctx, scfg, ancestors, mut rl, payload, .Transfer, mut menu_slots)
+}
+
+priv fn server_exec_directional(
+    ctx: ServerCallerCtx,
+    scfg: ServerConfig,
+    ancestors: [str],
+    mut rl: ServerRateLimiter,
+    payload: DirectionalPayload,
+    op: Operation,
+    mut menu_slots: [SlotSnapshot],
+) -> ServerOpOutcome {
+    if server_check_caller(ctx, payload.container_id, mut rl) is .Some(err) {
+        return err
+    }
+    let src_ids: [i32] = payload.src_slot_ids.view_of()
+    let dst_ids: [i32] = payload.dst_slot_ids.view_of()
+    if validate_slot_array(menu_slots, src_ids) is .Some(msg) {
+        return srv_fail(.InvalidData, msg)
+    }
+    if validate_slot_array(menu_slots, dst_ids) is .Some(msg) {
+        return srv_fail(.InvalidData, msg)
+    }
+    // Reject overlapping src and dst slot IDs (hardens against self-insert dupes).
+    let oi: u64 = 0u64
+    while oi < src_ids.len() {
+        let di: u64 = 0u64
+        while di < dst_ids.len() {
+            if src_ids[oi] == dst_ids[di] {
+                return srv_fail(.InvalidData, "Source and destination slot arrays must be disjoint.")
+            }
+            di += 1u64
+        }
+        oi += 1u64
+    }
+    let src_first: SlotSnapshot = menu_slots[src_ids[0u64].to_u64()]
+    let dst_first: SlotSnapshot = menu_slots[dst_ids[0u64].to_u64()]
+    let src_cls: str = if (src_first.flags & SLOT_F_PLAYER_INV) != 0u32 { CLS_PLAYER_INVENTORY } else { ctx.container_class }
+    let dst_cls: str = if (dst_first.flags & SLOT_F_PLAYER_INV) != 0u32 { CLS_PLAYER_INVENTORY } else { ctx.container_class }
+    if !server_policy_allows(scfg.class_policies.view_of(), src_cls, ancestors, op)
+        || !server_policy_allows(scfg.class_policies.view_of(), dst_cls, ancestors, op)
+    {
+        return srv_fail(.UnsupportedOp, "Server policy disallows this operation.")
+    }
+
+    let allow_empty: bool = op != .StackFill
+    let sn: u64 = src_ids.len()
+    let step: u64 = 0u64
+    while step < sn {
+        let idx: u64 = if payload.reversed { sn - 1u64 - step } else { step }
+        step += 1u64
+        let si: u64 = src_ids[idx].to_u64()
+        let src: SlotSnapshot = menu_slots[si]
+        if slot_is_empty(src) || !slot_may_place_item(src, src) {
+            continue
+        }
+        // 1. Merge into matching partial destination slots.
+        let j: u64 = 0u64
+        while j < dst_ids.len() && src.count > 0u32 {
+            let di: u64 = dst_ids[j].to_u64()
+            let dst: SlotSnapshot = menu_slots[di]
+            if !slot_is_empty(dst)
+                && slot_may_place_item(dst, src)
+                && slot_same_item_same_components(src, dst)
+            {
+                let dmax: u32 = slot_max_for_item(dst, src)
+                if dst.count < dmax {
+                    let room: u32 = dmax - dst.count
+                    let delta: u32 = if room < src.count { room } else { src.count }
+                    src.count -= delta
+                    dst.count += delta
+                    menu_slots[di] = dst
+                }
+            }
+            j += 1u64
+        }
+        // 2. Place remaining items into compatible empty destination slots.
+        if allow_empty && src.count > 0u32 {
+            let ej: u64 = 0u64
+            while ej < dst_ids.len() && src.count > 0u32 {
+                let di: u64 = dst_ids[ej].to_u64()
+                let dst: SlotSnapshot = menu_slots[di]
+                if slot_is_empty(dst) && slot_may_place_item(dst, src) {
+                    let dmax: u32 = slot_max_for_item(dst, src)
+                    if dmax > 0u32 {
+                        let delta: u32 = if dmax < src.count { dmax } else { src.count }
+                        slot_copy_item_from(mut dst, src)
+                        dst.count = delta
+                        menu_slots[di] = dst
+                        src.count -= delta
+                    }
+                }
+                ej += 1u64
+            }
+        }
+        if src.count == 0u32 {
+            slot_clear_item(mut src)
+        }
+        menu_slots[si] = src
+    }
+    srv_ok()
+}
+
+/// Validates a `slotIds` array per upstream `SchemaValidator.validateSlotArray` (plus result/fake/ignored rejection).
+pub fn validate_slot_array(menu_slots: [SlotSnapshot], slot_ids: [i32]) -> Option<str> {
+    if slot_ids.len() == 0u64 || slot_ids.len() > NET_MAX_SLOT_ARRAY {
+        return .Some("Slot array length out of range.".clone())
+    }
+    let mlen: u64 = if menu_slots.len() > MAX_SLOTS { MAX_SLOTS } else { menu_slots.len() }
+    let seen: [bool; 512] = [false; 512]
+    let first_id: i32 = slot_ids[0u64]
+    if first_id < 0i32 || first_id.to_u64() >= mlen {
+        return .Some("Slot ID out of range.".clone())
+    }
+    let grp: u16 = menu_slots[first_id.to_u64()].container_group
+    if grp == 0u16 {
+        return .Some("Slot has no backing container.".clone())
+    }
+    let i: u64 = 0u64
+    while i < slot_ids.len() {
+        let id: i32 = slot_ids[i]
+        if id < 0i32 || id.to_u64() >= mlen {
+            return .Some("Slot ID out of range.".clone())
+        }
+        let u: u64 = id.to_u64()
+        let s: SlotSnapshot = menu_slots[u]
+        if s.menu_index.to_u64() != u {
+            return .Some("Slot ID does not match menu slot index.".clone())
+        }
+        if s.container_group != grp {
+            return .Some("Slot array mixes multiple containers.".clone())
+        }
+        if seen[u] {
+            return .Some("Slot array contains duplicate slot ID.".clone())
+        }
+        seen[u] = true
+        if !slot_is_operable(s) {
+            return .Some("Slot array contains inaccessible or locked slot.".clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Validates a `SortPayload.slotMapping` bijection per upstream `SchemaValidator.validateSlotMapping`.
+pub fn validate_slot_mapping(menu_slots: [SlotSnapshot], mapping: [i32]) -> Option<str> {
+    if mapping.len() < 2u64 || mapping.len() > NET_MAX_SLOT_MAPPING || (mapping.len() % 2u64) != 0u64 {
+        return .Some("Slot mapping must be non-empty and even length.".clone())
+    }
+    let mlen: u64 = if menu_slots.len() > MAX_SLOTS { MAX_SLOTS } else { menu_slots.len() }
+    let first_id: i32 = mapping[0u64]
+    if first_id < 0i32 || first_id.to_u64() >= mlen {
+        return .Some("Slot mapping contains out-of-range slot ID.".clone())
+    }
+    let grp: u16 = menu_slots[first_id.to_u64()].container_group
+    if grp == 0u16 {
+        return .Some("Slot mapping references null container.".clone())
+    }
+    let seen_src: [bool; 512] = [false; 512]
+    let seen_dst: [bool; 512] = [false; 512]
+    let i: u64 = 0u64
+    while i < mapping.len() {
+        let sid: i32 = mapping[i]
+        let did: i32 = mapping[i + 1u64]
+        if sid < 0i32 || sid.to_u64() >= mlen || did < 0i32 || did.to_u64() >= mlen {
+            return .Some("Slot mapping contains out-of-range slot ID.".clone())
+        }
+        let su: u64 = sid.to_u64()
+        let du: u64 = did.to_u64()
+        let ss: SlotSnapshot = menu_slots[su]
+        let ds: SlotSnapshot = menu_slots[du]
+        if ss.menu_index.to_u64() != su || ds.menu_index.to_u64() != du {
+            return .Some("Slot mapping index mismatch.".clone())
+        }
+        if ss.container_group != grp || ds.container_group != grp {
+            return .Some("Slot mapping mixes multiple containers.".clone())
+        }
+        if seen_src[su] {
+            return .Some("Slot mapping contains duplicate source slot.".clone())
+        }
+        if seen_dst[du] {
+            return .Some("Slot mapping contains duplicate destination slot.".clone())
+        }
+        seen_src[su] = true
+        seen_dst[du] = true
+        if su != du {
+            if !slot_is_operable(ss) || !slot_is_operable(ds) {
+                return .Some("Slot mapping contains inaccessible or locked slot.".clone())
+            }
+        }
+        i += 2u64
+    }
+    // Verify exact bijection: every source slot appears as a destination slot.
+    let k: u64 = 0u64
+    while k < mlen {
+        if seen_src[k] != seen_dst[k] {
+            return .Some("Slot mapping is not a bijection.".clone())
+        }
+        k += 1u64
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Client-side pending server-op tracker (`CollectResultHandler` / `*ResultHandler`)
+// ---------------------------------------------------------------------------
+
+/// One in-flight `collect_c2s` awaiting `collect_result_s2c`.
+pub struct PendingCollect {
+    /// Correlation ID.
+    pub id: str
+    /// Screen generation.
+    pub screen_gen: u64
+    /// Container ID.
+    pub container_id: i32
+    /// Origin slot index.
+    pub origin_slot: u16
+    /// Sort order to send in `sort_c2s` once collect succeeds.
+    pub sort_order: SortOrder
+    /// Remaining ticks before expiry (`COLLECT_TIMEOUT_TICKS = 20`).
+    pub ticks_left: u32
+}
+
+/// Decision produced when an S2C result arrives on the client.
+@derive(Copy, Eq)
+pub enum ClientResultAction {
+    /// Nothing to do (success or stale/unmatched reply).
+    Ignore
+    /// `collect_result_s2c` succeeded; proceed to send `sort_c2s`.
+    SendSort {
+        /// Origin slot index.
+        origin_slot: u16
+        /// Sort order.
+        sort_order: SortOrder
+    }
+    /// Server rejected and `useClientFallback` is enabled; retry client-side.
+    FallbackClient {
+        /// Operation to retry.
+        op: Operation
+        /// Origin slot index.
+        origin_slot: u16
+        /// Sort order (for `.Sort`).
+        sort_order: SortOrder
+    }
+    /// Show centered 100-tick error overlay message for `result`.
+    ShowError {
+        /// Result code.
+        result: PayloadResult
+    }
+}
+
+/// Client-side state tracking server acceleration availability and pending S2C replies.
+pub struct ClientNetState {
+    /// `true` once `hello_c2s` has been sent for the current session.
+    pub hello_sent: bool
+    /// `true` when the server replied `hello_s2c` with matching version and `accel_ready`.
+    pub server_accel_ready: bool
+    /// Monotonic counter for generating unique `collect_c2s` correlation IDs.
+    pub next_req_seq: u64
+    /// Bounded list of pending `collect_c2s` requests (max 8).
+    pub pending_collects: Vec<PendingCollect>
+    /// Pending `sort_c2s` context (if any).
+    pub pending_sort: Option<QueuedOp>
+    /// Pending `stack_fill_c2s` context (if any).
+    pub pending_fill: Option<QueuedOp>
+    /// Pending `transfer_c2s` context (if any).
+    pub pending_transfer: Option<QueuedOp>
+}
+
+/// Creates a fresh `ClientNetState`.
+pub fn client_net_state_new() -> ClientNetState {
+    ClientNetState {
+        hello_sent: false
+        server_accel_ready: false
+        next_req_seq: 1u64
+        pending_collects: Vec.new<PendingCollect>()
+        pending_sort: .None
+        pending_fill: .None
+        pending_transfer: .None
+    }
+}
+
+/// Resets all session-only client networking state (on world load/relog/shutdown).
+pub fn client_net_reset(mut ns: ClientNetState) {
+    ns.hello_sent = false
+    ns.server_accel_ready = false
+    ns.pending_collects.clear()
+    ns.pending_sort = .None
+    ns.pending_fill = .None
+    ns.pending_transfer = .None
+}
+
+/// Clears pending in-flight operations when the open menu closes or changes.
+pub fn client_net_clear_pending(mut ns: ClientNetState) {
+    ns.pending_collects.clear()
+    ns.pending_sort = .None
+    ns.pending_fill = .None
+    ns.pending_transfer = .None
+}
+
+/// Registers a pending `collect_c2s` and returns its correlation ID.
+pub fn client_net_begin_collect(
+    mut ns: ClientNetState,
+    screen_gen: u64,
+    container_id: i32,
+    origin_slot: u16,
+    sort_order: SortOrder,
+) -> str {
+    let seq: u64 = ns.next_req_seq
+    ns.next_req_seq += 1u64
+    let id: str = "cs-$seq"
+    if ns.pending_collects.len() >= 8u64 {
+        // Drop oldest entry.
+        let kept: Vec<PendingCollect> = Vec.with_capacity<PendingCollect>(8u64)
+        let i: u64 = 1u64
+        while i < ns.pending_collects.len() {
+            kept.push(clone_pending_collect(ns.pending_collects[i]))
+            i += 1u64
+        }
+        ns.pending_collects = move kept
+    }
+    ns.pending_collects.push(PendingCollect {
+        id: id.clone()
+        screen_gen
+        container_id
+        origin_slot
+        sort_order
+        ticks_left: COLLECT_TIMEOUT_TICKS
+    })
+    id
+}
+
+/// Expires stale `pending_collects` once per client tick.
+pub fn client_net_tick(mut ns: ClientNetState) {
+    if ns.pending_collects.is_empty() {
+        return
+    }
+    let kept: Vec<PendingCollect> = Vec.with_capacity<PendingCollect>(ns.pending_collects.len())
+    let i: u64 = 0u64
+    while i < ns.pending_collects.len() {
+        let p: PendingCollect = clone_pending_collect(ns.pending_collects[i])
+        if p.ticks_left > 1u32 {
+            p.ticks_left -= 1u32
+            kept.push(move p)
+        }
+        i += 1u64
+    }
+    ns.pending_collects = move kept
+}
+
+/// Handles an incoming `collect_result_s2c` matching upstream `CollectResultHandler` + `ServerOperator`.
+pub fn client_net_on_collect_result(
+    mut ns: ClientNetState,
+    payload: CollectResultPayload,
+    active_screen_gen: u64,
+    use_client_fallback: bool,
+) -> ClientResultAction {
+    let found: Option<PendingCollect> = .None
+    let kept: Vec<PendingCollect> = Vec.with_capacity<PendingCollect>(ns.pending_collects.len())
+    let i: u64 = 0u64
+    while i < ns.pending_collects.len() {
+        let p: PendingCollect = clone_pending_collect(ns.pending_collects[i])
+        if found.is_none() && p.id == payload.id {
+            found = .Some(move p)
+        } else {
+            kept.push(move p)
+        }
+        i += 1u64
+    }
+    ns.pending_collects = move kept
+    let .Some(req) = found else { return .Ignore }
+    if active_screen_gen == 0u64 || req.screen_gen != active_screen_gen {
+        return .Ignore
+    }
+    let res: PayloadResult = payload_result_from_code(payload.result)
+    if res == .Success {
+        .SendSort { origin_slot: req.origin_slot, sort_order: req.sort_order }
+    } else if res == .Unknown || !use_client_fallback {
+        .ShowError { result: res }
+    } else {
+        .FallbackClient { op: .Sort, origin_slot: req.origin_slot, sort_order: req.sort_order }
+    }
+}
+
+/// Handles an incoming `sort_result_s2c`, `stack_fill_result_s2c`, or `transfer_result_s2c`.
+@budget(max_heap_allocs: 0)
+pub fn client_net_on_op_result(
+    mut pending: Option<QueuedOp>,
+    code: i32,
+    active_screen_gen: u64,
+    use_client_fallback: bool,
+) -> ClientResultAction {
+    let .Some(req) = pending else { return .Ignore }
+    pending = .None
+    if active_screen_gen == 0u64 || req.screen_gen != active_screen_gen {
+        return .Ignore
+    }
+    let res: PayloadResult = payload_result_from_code(code)
+    if res == .Success {
+        .Ignore
+    } else if res == .Unknown || !use_client_fallback {
+        .ShowError { result: res }
+    } else {
+        .FallbackClient { op: req.op, origin_slot: req.origin_slot, sort_order: req.sort_order }
+    }
+}
+
+priv fn clone_pending_collect(p: PendingCollect) -> PendingCollect {
+    PendingCollect {
+        id: p.id.clone()
+        screen_gen: p.screen_gen
+        container_id: p.container_id
+        origin_slot: p.origin_slot
+        sort_order: p.sort_order
+        ticks_left: p.ticks_left
+    }
+}
+
+priv fn srv_ok() -> ServerOpOutcome {
+    ServerOpOutcome { result: .Success, message: "", config_dirty: false }
+}
+
+priv fn srv_fail(result: PayloadResult, msg: str) -> ServerOpOutcome {
+    ServerOpOutcome { result, message: msg.clone(), config_dirty: false }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_u32_be(raw: [u8], off: u64) -> u32 {
+    (raw[off].to_u32() << 24u32)
+        | (raw[off + 1u64].to_u32() << 16u32)
+        | (raw[off + 2u64].to_u32() << 8u32)
+        | raw[off + 3u64].to_u32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn i32_to_bits(v: i32) -> u32 {
+    if v >= 0i32 {
+        v.to_u32()
+    } else {
+        (v.to_i64() + 4294967296i64).to_u32()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bits_to_i32(u: u32) -> i32 {
+    if u <= 2147483647u32 {
+        u.to_i32()
+    } else {
+        (u.to_i64() - 4294967296i64).to_i32()
+    }
+}
+
+priv fn write_i32_be(mut b: std.bytes.Bytes, v: i32) {
+    let u: u32 = i32_to_bits(v)
+    b.push_u32_be(u)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_i32_be(raw: [u8], mut pos: u64) -> Option<i32> {
+    if raw.len() - pos < 4u64 {
+        return .None
+    }
+    let u: u32 = read_u32_be(raw, pos)
+    pos += 4u64
+    .Some(bits_to_i32(u))
+}
+
+priv fn write_varint(mut b: std.bytes.Bytes, v: i32) {
+    let u: u32 = i32_to_bits(v)
+    loop {
+        if (u & (~0x7Fu32)) == 0u32 {
+            b.push_byte(u.to_u8())
+            return
+        }
+        b.push_byte(((u & 0x7Fu32) | 0x80u32).to_u8())
+        u = u >> 7u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_varint(raw: [u8], mut pos: u64) -> Option<i32> {
+    let result: u32 = 0u32
+    let shift: u32 = 0u32
+    let count: u32 = 0u32
+    while count < 5u32 {
+        if pos >= raw.len() {
+            return .None
+        }
+        let byte: u8 = raw[pos]
+        pos += 1u64
+        if count == 4u32 && (byte & 0xF0u8) != 0u8 {
+            // 5th byte may only carry the top 4 bits of a 32-bit VarInt.
+            return .None
+        }
+        result = result | ((byte & 0x7Fu8).to_u32() << shift)
+        if (byte & 0x80u8) == 0u8 {
+            // Reject non-canonical overlong trailing zero byte.
+            if count > 0u32 && byte == 0u8 {
+                return .None
+            }
+            return .Some(bits_to_i32(result))
+        }
+        shift += 7u32
+        count += 1u32
+    }
+    .None
+}
+
+priv fn write_varint_array(mut b: std.bytes.Bytes, xs: [i32]) {
+    write_varint(mut b, xs.len().to_i32())
+    let i: u64 = 0u64
+    while i < xs.len() {
+        write_varint(mut b, xs[i])
+        i += 1u64
+    }
+}
+
+priv fn read_varint_array(raw: [u8], mut pos: u64, max_len: u64) -> Option<Vec<i32>> {
+    let .Some(len_i) = read_varint(raw, mut pos) else { return .None }
+    if len_i < 0i32 {
+        return .None
+    }
+    let len: u64 = len_i.to_u64()
+    if len > max_len || len > raw.len() - pos {
+        return .None
+    }
+    let out: Vec<i32> = Vec.with_capacity<i32>(len)
+    let i: u64 = 0u64
+    while i < len {
+        let .Some(v) = read_varint(raw, mut pos) else { return .None }
+        out.push(v)
+        i += 1u64
+    }
+    .Some(move out)
+}
+
+priv fn write_utf8(mut b: std.bytes.Bytes, s: str) {
+    write_varint(mut b, s.len().to_i32())
+    b.push_str(s)
+}
+
+priv fn read_utf8(raw: [u8], mut pos: u64, max_bytes: u64) -> Option<str> {
+    let .Some(len_i) = read_varint(raw, mut pos) else { return .None }
+    if len_i < 0i32 {
+        return .None
+    }
+    let len: u64 = len_i.to_u64()
+    if len > max_bytes || len > raw.len() - pos {
+        return .None
+    }
+    let slice: [u8] = raw[pos..pos + len]
+    if !std.bytes.is_valid_utf8(slice) {
+        return .None
+    }
+    let s: Option<str> = try { .Some(std.text.from_utf8_slice(slice)?) } catch { std.Malformed { .. } => .None }
+    let .Some(ok_s) = s else { return .None }
+    pos += len
+    .Some(move ok_s)
+}
+
+priv fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let cut: u64 = s.floor_char_boundary(max_bytes)
+    s[0u64..cut].clone()
+}

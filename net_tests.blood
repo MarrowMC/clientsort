@@ -1,0 +1,332 @@
+namespace clientsort
+
+// Wire codec round-trips, malformed/adversarial packet rejection, server-side
+// `NetC2s` anti-exploit/validation tests, 2,000-step randomized server-side
+// conservation, and `ClientNetState` fallback/timeout tests.
+
+@overflow(wrap)
+priv fn nt_rng(mut s: u64) -> u64 {
+    let x: u64 = s
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    s = x
+    x
+}
+
+priv fn nt_slot(idx: u16, cslot: u16, grp: u16, is_player: bool) -> SlotSnapshot {
+    let s: SlotSnapshot = slot_snapshot_empty()
+    s.menu_index = idx
+    s.target_menu_index = idx
+    s.container_slot = cslot
+    s.container_group = grp
+    s.flags = SLOT_F_ACTIVE | SLOT_F_MAY_PICKUP | SLOT_F_MAY_PLACE_GENERIC | (if is_player { SLOT_F_PLAYER_INV } else { 0u32 })
+    s.slot_cap = 64u32
+    s.max_stack = 64u32
+    s
+}
+
+priv fn nt_ctx(now_ms: u64) -> ServerCallerCtx {
+    ServerCallerCtx {
+        player_id: 42u32
+        alive: true
+        is_spectator: false
+        menu_open: true
+        inv_container_id: 0i32
+        open_container_id: 9i32
+        still_valid: true
+        in_reach: true
+        same_dim: true
+        is_dedicated_server: true
+        now_ms
+        container_class: CLS_CHEST_MENU.clone()
+        timestamp_str: "2026-12-25T00:00:00Z".clone()
+    }
+}
+
+test "net_codecs_roundtrip_and_reject_malformed" {
+    // Hello
+    let hc: [u8; 4] = encode_hello_c2s(NET_PROTOCOL_VERSION)
+    assert decode_hello_c2s(hc) == .Some(NET_PROTOCOL_VERSION)
+    let bad_hc: [u8; 3] = [0u8, 0u8, 1u8]
+    assert decode_hello_c2s(bad_hc).is_none()
+    let hs: [u8; 5] = encode_hello_s2c(HelloS2c { version: 1u32, accel_ready: true })
+    assert decode_hello_s2c(hs) == .Some(HelloS2c { version: 1u32, accel_ready: true })
+    let bad_hs: [u8; 5] = [0u8, 0u8, 0u8, 1u8, 2u8]
+    assert decode_hello_s2c(bad_hs).is_none()
+
+    // Collect C2S (including negative VarInt and multi-byte VarInt)
+    let ids: [i32; 4] = [0i32, 127i32, 300i32, -1i32]
+    let .Some(cb) = encode_collect_c2s(9i32, ids, "cs-42") else { assert false; return }
+    let .Some(cp) = decode_collect_c2s(cb.view_of()) else { assert false; return }
+    assert cp.container_id == 9i32 && cp.id == "cs-42" && cp.slot_ids.len() == 4u64
+    assert cp.slot_ids[0u64] == 0i32 && cp.slot_ids[1u64] == 127i32 && cp.slot_ids[2u64] == 300i32 && cp.slot_ids[3u64] == -1i32
+
+    // Every strict prefix must fail (truncation).
+    let k: u64 = 0u64
+    while k < cb.len() {
+        assert decode_collect_c2s(cb.view_of()[0u64..k]).is_none()
+        k += 1u64
+    }
+    // Trailing byte must fail.
+    let cb_trail: Vec<u8> = Vec.with_capacity<u8>(cb.len() + 1u64)
+    k = 0u64
+    while k < cb.len() { cb_trail.push(cb[k]); k += 1u64 }
+    cb_trail.push(0u8)
+    assert decode_collect_c2s(cb_trail.view_of()).is_none()
+
+    // Overlong VarInt (0x80 0x00) rejected.
+    let overlong: [u8; 4] = [0x80u8, 0x00u8, 0x00u8, 0x00u8]
+    assert decode_collect_c2s(overlong).is_none()
+    // 6-byte / overflow VarInt rejected.
+    let overflow_vi: [u8; 6] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x1Fu8, 0x00u8]
+    assert decode_sort_c2s(overflow_vi).is_none()
+    // Invalid UTF-8 rejected.
+    let bad_utf8: [u8; 5] = [0x01u8, 0x00u8, 0x02u8, 0xFFu8, 0xFEu8]
+    assert decode_collect_c2s(bad_utf8).is_none()
+    // Oversized array length rejected without allocating.
+    let huge_len: [u8; 4] = [0x01u8, 0xFFu8, 0x7Fu8, 0x00u8]
+    assert decode_sort_c2s(huge_len).is_none()
+
+    // CollectResult S2C (including negative -1 UNKNOWN code).
+    let .Some(crb) = encode_collect_result_s2c(.Unknown, "oops", "cs-42") else { assert false; return }
+    let .Some(cr) = decode_collect_result_s2c(crb.view_of()) else { assert false; return }
+    assert cr.result == -1i32 && cr.message == "oops" && cr.id == "cs-42"
+
+    // Sort C2S
+    let map: [i32; 4] = [0i32, 1i32, 1i32, 0i32]
+    let .Some(sb) = encode_sort_c2s(0i32, map) else { assert false; return }
+    let .Some(sp) = decode_sort_c2s(sb.view_of()) else { assert false; return }
+    assert sp.container_id == 0i32 && sp.slot_mapping.len() == 4u64
+
+    // Directional C2S
+    let src: [i32; 2] = [0i32, 1i32]
+    let dst: [i32; 2] = [2i32, 3i32]
+    let .Some(db) = encode_directional_c2s(9i32, src, dst, true) else { assert false; return }
+    let .Some(dp) = decode_directional_c2s(db.view_of()) else { assert false; return }
+    assert dp.container_id == 9i32 && dp.reversed && dp.src_slot_ids.len() == 2u64 && dp.dst_slot_ids.len() == 2u64
+    // Bad bool byte (2) rejected.
+    let bad_db: Vec<u8> = db
+    let last: u64 = bad_db.len() - 1u64
+    bad_db[last] = 2u8
+    assert decode_directional_c2s(bad_db.view_of()).is_none()
+
+    // OpResult S2C
+    let orb: Vec<u8> = encode_op_result_s2c(.InconsistentState, "mismatch")
+    let .Some(or_p) = decode_op_result_s2c(orb.view_of()) else { assert false; return }
+    assert payload_result_from_code(or_p.result) == .InconsistentState && or_p.message == "mismatch"
+}
+
+priv fn nt_mk_col(ids: [i32]) -> CollectPayload {
+    let v: Vec<i32> = Vec.new<i32>()
+    let i: u64 = 0u64
+    while i < ids.len() {
+        v.push(ids[i])
+        i += 1u64
+    }
+    CollectPayload { container_id: 9i32, slot_ids: move v, id: "r1".clone() }
+}
+
+test "server_net_c2s_rejects_all_spoofed_and_exploit_cases" {
+    let scfg: ServerConfig = server_config_default()
+    let rl: ServerRateLimiter = rate_limiter_new()
+    let no_anc: [str; 0] = []
+    let slots: [SlotSnapshot; 6] = [
+        nt_slot(0u16, 0u16, 2u16, false),
+        nt_slot(1u16, 1u16, 2u16, false),
+        nt_slot(2u16, 2u16, 2u16, false),
+        nt_slot(3u16, 0u16, 3u16, false),
+        nt_slot(4u16, 9u16, 1u16, true),
+        nt_slot(5u16, 10u16, 1u16, true),
+    ]
+    slots[2u64].flags = slots[2u64].flags | SLOT_F_IGNORED
+    slots[3u64].flags = SLOT_F_ACTIVE | SLOT_F_RESULT | SLOT_F_MAY_PICKUP
+    slots[0u64].item_hash = 1u64; slots[0u64].eq_id = 1u64; slots[0u64].count = 10u32; slots[0u64].stack_max_stack = 64u32
+    slots[1u64].item_hash = 1u64; slots[1u64].eq_id = 1u64; slots[1u64].count = 10u32; slots[1u64].stack_max_stack = 64u32
+    slots[4u64].item_hash = 2u64; slots[4u64].eq_id = 2u64; slots[4u64].count = 1u32; slots[4u64].stack_max_stack = 1u32
+
+    // Uses helper nt_mk_col below.
+
+    // Dead, spectator, wrong cid, !still_valid, out of reach, wrong dim, sender 0.
+    let ok_ids: [i32; 2] = [0i32, 1i32]
+    let c_dead: ServerCallerCtx = nt_ctx(1000u64); c_dead.alive = false
+    assert server_exec_collect(c_dead, scfg, no_anc, mut rl, nt_mk_col(ok_ids), mut slots).result == .InvalidData
+    let c_spec: ServerCallerCtx = nt_ctx(1000u64); c_spec.is_spectator = true
+    assert server_exec_collect(c_spec, scfg, no_anc, mut rl, nt_mk_col(ok_ids), mut slots).result == .UnsupportedOp
+    let c_reach: ServerCallerCtx = nt_ctx(1000u64); c_reach.in_reach = false
+    assert server_exec_collect(c_reach, scfg, no_anc, mut rl, nt_mk_col(ok_ids), mut slots).result == .InvalidData
+    let c_dim: ServerCallerCtx = nt_ctx(1000u64); c_dim.same_dim = false
+    assert server_exec_collect(c_dim, scfg, no_anc, mut rl, nt_mk_col(ok_ids), mut slots).result == .InvalidData
+    let c_inv: ServerCallerCtx = nt_ctx(1000u64); c_inv.still_valid = false
+    assert server_exec_collect(c_inv, scfg, no_anc, mut rl, nt_mk_col(ok_ids), mut slots).result == .InvalidData
+    let c_zero: ServerCallerCtx = nt_ctx(1000u64); c_zero.player_id = 0u32
+    assert server_exec_collect(c_zero, scfg, no_anc, mut rl, nt_mk_col(ok_ids), mut slots).result == .InvalidData
+    let bad_cid: CollectPayload = nt_mk_col(ok_ids); bad_cid.container_id = 999i32
+    assert server_exec_collect(nt_ctx(1000u64), scfg, no_anc, mut rl, bad_cid, mut slots).result == .InvalidData
+
+    // OOB / negative slot ID (must return InvalidData, never trap!).
+    let oob: [i32; 1] = [9999i32]
+    let neg: [i32; 1] = [-1i32]
+    let dup: [i32; 2] = [0i32, 0i32]
+    let mix: [i32; 2] = [0i32, 4i32]
+    let lck: [i32; 2] = [0i32, 2i32]
+    let res_s: [i32; 1] = [3i32]
+    assert server_exec_collect(nt_ctx(1000u64), scfg, no_anc, mut rl, nt_mk_col(oob), mut slots).result == .InvalidData
+    assert server_exec_collect(nt_ctx(1000u64), scfg, no_anc, mut rl, nt_mk_col(neg), mut slots).result == .InvalidData
+    assert server_exec_collect(nt_ctx(1000u64), scfg, no_anc, mut rl, nt_mk_col(dup), mut slots).result == .InvalidData
+    assert server_exec_collect(nt_ctx(1000u64), scfg, no_anc, mut rl, nt_mk_col(mix), mut slots).result == .InvalidData
+    assert server_exec_collect(nt_ctx(1000u64), scfg, no_anc, mut rl, nt_mk_col(lck), mut slots).result == .InvalidData
+    assert server_exec_collect(nt_ctx(1000u64), scfg, no_anc, mut rl, nt_mk_col(res_s), mut slots).result == .InvalidData
+
+    // Non-bijection sort mapping (dupe attempt: [0->0, 0->1] and [0->1]).
+    let m1: Vec<i32> = Vec.new<i32>(); m1.push(0i32); m1.push(0i32); m1.push(0i32); m1.push(1i32)
+    assert server_exec_sort(nt_ctx(1000u64), scfg, no_anc, mut rl, SortPayload { container_id: 9i32, slot_mapping: move m1 }, mut slots).result == .InvalidData
+    let m2: Vec<i32> = Vec.new<i32>(); m2.push(0i32); m2.push(1i32)
+    assert server_exec_sort(nt_ctx(1000u64), scfg, no_anc, mut rl, SortPayload { container_id: 9i32, slot_mapping: move m2 }, mut slots).result == .InvalidData
+
+    // Overlapping src/dst in transfer (self-insert dupe attempt).
+    let os: Vec<i32> = Vec.new<i32>(); os.push(0i32); os.push(1i32)
+    let od: Vec<i32> = Vec.new<i32>(); od.push(1i32)
+    assert server_exec_transfer(nt_ctx(1000u64), scfg, no_anc, mut rl, DirectionalPayload { container_id: 9i32, src_slot_ids: move os, dst_slot_ids: move od, reversed: true }, mut slots).result == .InvalidData
+
+    // Blacklisted server policy (ToolboxMenu).
+    let c_tb: ServerCallerCtx = nt_ctx(1000u64)
+    c_tb.container_class = "com.simibubi.create.content.equipment.toolbox.ToolboxMenu".clone()
+    assert server_exec_collect(c_tb, scfg, no_anc, mut rl, nt_mk_col(ok_ids), mut slots).result == .UnsupportedOp
+
+    // Ensure slots were completely untouched by all rejected calls!
+    assert slots[0u64].count == 10u32 && slots[1u64].count == 10u32 && slots[4u64].count == 1u32
+
+    // Rate limit test (fresh window at 5000 ms).
+    let r: u32 = 0u32
+    while r < RATE_LIMIT_MAX_OPS {
+        assert rate_limiter_allow(mut rl, 77u32, 5000u64)
+        r += 1u32
+    }
+    assert !rate_limiter_allow(mut rl, 77u32, 5500u64)
+    assert rate_limiter_allow(mut rl, 77u32, 6001u64)
+    rate_limiter_remove(mut rl, 77u32)
+
+    // Post-result validation & dedicated-server auto-blacklist.
+    let exp: SlotSnapshot = slots[0u64]; exp.count = 64u32
+    let act: SlotSnapshot = slots[0u64]; act.count = 10u32
+    scfg.validation_active_server = true
+    let (lg, ab) = server_check_post_result(scfg, true, exp, act)
+    assert lg && ab
+    let (lg_sp, ab_sp) = server_check_post_result(scfg, false, exp, act)
+    assert lg_sp && !ab_sp
+    server_auto_blacklist(mut scfg, "com.example.BuggyMenu", .Sort, "2026-12-25T00:00:00Z", "count mismatch")
+    assert !server_policy_allows(scfg.class_policies.view_of(), "com.example.BuggyMenu", no_anc, .Sort)
+    assert server_policy_allows(scfg.class_policies.view_of(), "com.example.BuggyMenu", no_anc, .StackFill)
+    assert server_policy_allows(scfg.class_policies.view_of(), "com.example.BuggyMenu", no_anc, .Transfer)
+}
+
+test "server_randomized_2000_step_conservation_and_client_net_state" {
+    let scfg: ServerConfig = server_config_default()
+    let rl: ServerRateLimiter = rate_limiter_new()
+    let no_anc: [str; 0] = []
+    let slots: Vec<SlotSnapshot> = Vec.filled<SlotSnapshot>(20u64, slot_snapshot_empty())
+    let seed: u64 = 0x5E7F_E700_1234_5678u64
+    let step: u64 = 0u64
+    while step < 2000u64 {
+        if (step % 10u64) == 0u64 {
+            let i: u64 = 0u64
+            while i < 20u64 {
+                let is_p: bool = i >= 10u64
+                let s: SlotSnapshot = nt_slot(i.to_u16(), if is_p { (i - 1u64).to_u16() } else { i.to_u16() }, if is_p { 1u16 } else { 2u16 }, is_p)
+                if !is_p && (step % 30u64 == 0u64) { s.flags = s.flags | SLOT_F_SHULKER_SLOT }
+                if (nt_rng(mut seed) % 10u64) < 6u64 {
+                    let eq: u64 = 1u64 + (nt_rng(mut seed) % 6u64)
+                    if !(!is_p && (step % 30u64 == 0u64) && eq == 6u64) {
+                        let smax: u32 = if eq <= 2u64 { 64u32 } else if eq <= 4u64 { 16u32 } else { 1u32 }
+                        s.item_hash = if eq == 2u64 { 1u64 } else { eq }
+                        s.eq_id = eq
+                        s.meta_id = (eq * 77u64).to_u32()
+                        s.stack_max_stack = smax
+                        s.max_stack = smax
+                        s.count = 1u32 + (nt_rng(mut seed) % smax.to_u64()).to_u32()
+                        if eq == 6u64 { s.flags = s.flags | SLOT_F_NO_SHULKER_NEST }
+                    }
+                }
+                slots[i] = s
+                i += 1u64
+            }
+        }
+        let bh: [u64; 8] = [0u64; 8]
+        let ah: [u64; 8] = [0u64; 8]
+        let i: u64 = 0u64
+        while i < 20u64 {
+            if !slot_is_empty(slots[i]) { bh[slots[i].eq_id] += slots[i].count.to_u64() }
+            i += 1u64
+        }
+        let ctx: ServerCallerCtx = nt_ctx(step * 2000u64 + 1000u64)
+        let kind: u64 = nt_rng(mut seed) % 4u64
+        if kind == 0u64 {
+            let ids: Vec<i32> = Vec.new<i32>()
+            let k: i32 = 0i32
+            while k < 10i32 { ids.push(k); k += 1i32 }
+            let out: ServerOpOutcome = server_exec_collect(ctx, scfg, no_anc, mut rl, CollectPayload { container_id: 9i32, slot_ids: move ids, id: "x".clone() }, mut slots.view_of_mut())
+            assert out.result == .Success
+        } else if kind == 1u64 {
+            // Random permutation of 0..10.
+            let perm: [i32; 10] = [0i32, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32]
+            let k: u64 = 9u64
+            while k > 0u64 {
+                let j: u64 = nt_rng(mut seed) % (k + 1u64)
+                let t: i32 = perm[k]; perm[k] = perm[j]; perm[j] = t
+                k -= 1u64
+            }
+            let mp: Vec<i32> = Vec.with_capacity<i32>(20u64)
+            k = 0u64
+            while k < 10u64 { mp.push(perm[k]); mp.push(k.to_i32()); k += 1u64 }
+            let out: ServerOpOutcome = server_exec_sort(ctx, scfg, no_anc, mut rl, SortPayload { container_id: 9i32, slot_mapping: move mp }, mut slots.view_of_mut())
+            assert out.result == .Success
+        } else {
+            let p2c: bool = (nt_rng(mut seed) & 1u64) != 0u64
+            let sv: Vec<i32> = Vec.new<i32>()
+            let dv: Vec<i32> = Vec.new<i32>()
+            let k: i32 = 0i32
+            while k < 10i32 {
+                if p2c { sv.push(10i32 + k); dv.push(k) } else { sv.push(k); dv.push(10i32 + k) }
+                k += 1i32
+            }
+            let dp: DirectionalPayload = DirectionalPayload { container_id: 9i32, src_slot_ids: move sv, dst_slot_ids: move dv, reversed: (nt_rng(mut seed) & 1u64) != 0u64 }
+            let out: ServerOpOutcome = if kind == 2u64 {
+                server_exec_stack_fill(ctx, scfg, no_anc, mut rl, dp, mut slots.view_of_mut())
+            } else {
+                server_exec_transfer(ctx, scfg, no_anc, mut rl, dp, mut slots.view_of_mut())
+            }
+            assert out.result == .Success
+        }
+        i = 0u64
+        while i < 20u64 {
+            if !slot_is_empty(slots[i]) {
+                assert slots[i].meta_id == (slots[i].eq_id * 77u64).to_u32()
+                ah[slots[i].eq_id] += slots[i].count.to_u64()
+            }
+            i += 1u64
+        }
+        i = 0u64
+        while i < 8u64 { assert bh[i] == ah[i]; i += 1u64 }
+        step += 1u64
+    }
+
+    // ClientNetState: collect success -> SendSort; failure -> fallback or ShowError; 20-tick expiry.
+    let ns: ClientNetState = client_net_state_new()
+    let id1: str = client_net_begin_collect(mut ns, 11u64, 9i32, 3u16, .Alphabet)
+    let a1: ClientResultAction = client_net_on_collect_result(mut ns, CollectResultPayload { result: 0i32, message: "", id: id1 }, 11u64, false)
+    assert a1 == .SendSort { origin_slot: 3u16, sort_order: .Alphabet }
+
+    let id2: str = client_net_begin_collect(mut ns, 11u64, 9i32, 3u16, .RawId)
+    let a2: ClientResultAction = client_net_on_collect_result(mut ns, CollectResultPayload { result: 2i32, message: "no", id: id2 }, 11u64, true)
+    assert a2 == .FallbackClient { op: .Sort, origin_slot: 3u16, sort_order: .RawId }
+
+    let id3: str = client_net_begin_collect(mut ns, 11u64, 9i32, 3u16, .RawId)
+    let a3: ClientResultAction = client_net_on_collect_result(mut ns, CollectResultPayload { result: -1i32, message: "?", id: id3 }, 11u64, true)
+    assert a3 == .ShowError { result: .Unknown }
+
+    let id4: str = client_net_begin_collect(mut ns, 11u64, 9i32, 3u16, .RawId)
+    let t: u32 = 0u32
+    while t < COLLECT_TIMEOUT_TICKS { client_net_tick(mut ns); t += 1u32 }
+    assert client_net_on_collect_result(mut ns, CollectResultPayload { result: 0i32, message: "", id: id4 }, 11u64, false) == .Ignore
+}

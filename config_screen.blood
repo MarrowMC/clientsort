@@ -1,0 +1,1292 @@
+namespace clientsort
+
+// Native Minecraft-styled 7-tab `ClientSort` configuration screen built with
+// `kit_vanilla` (`marrow.Ui`) on the integer pixel grid (`radius_px == 0`).
+// Mirrors all 7 categories of upstream `ClothScreenProvider`:
+//   0: General   1: Sorting   2: Matching   3: Sounds
+//   4: Keybinds  5: Buttons   6: Policies
+
+/// Total number of configuration tabs.
+pub const CONFIG_TAB_COUNT: u32 = 7u32
+/// Tab index: General.
+pub const TAB_GENERAL: u32 = 0u32
+/// Tab index: Sorting.
+pub const TAB_SORTING: u32 = 1u32
+/// Tab index: Matching.
+pub const TAB_MATCHING: u32 = 2u32
+/// Tab index: Sounds.
+pub const TAB_SOUNDS: u32 = 3u32
+/// Tab index: Keybinds.
+pub const TAB_KEYBINDS: u32 = 4u32
+/// Tab index: Buttons.
+pub const TAB_BUTTONS: u32 = 5u32
+/// Tab index: Policies.
+pub const TAB_POLICIES: u32 = 6u32
+
+/// Semantic UI ID for the main config panel.
+pub const UI_CFG_PANEL: str = "clientsort.cfg.panel"
+/// Semantic UI ID prefix for the 7 fused top tabs (`clientsort.cfg.tab.0..6`).
+pub const UI_CFG_TAB_PREFIX: str = "clientsort.cfg.tab"
+/// Semantic UI ID for the `Done` (save and close) button.
+pub const UI_CFG_DONE: str = "clientsort.cfg.done"
+/// Semantic UI ID for the `Cancel` (discard and close) button.
+pub const UI_CFG_CANCEL: str = "clientsort.cfg.cancel"
+/// Semantic UI ID for the `Reset Tab` button.
+pub const UI_CFG_RESET_TAB: str = "clientsort.cfg.reset_tab"
+
+priv const RGBA_BACKDROP: u32 = 0x00000099u32
+priv const RGBA_LABEL: u32 = 0xE8E8E8FFu32
+priv const RGBA_MUTED: u32 = 0xA8A8A8FFu32
+priv const RGBA_ERR: u32 = 0xFF5555FFu32
+priv const RGBA_OK: u32 = 0x55FF55FFu32
+priv const RGBA_GOLD: u32 = 0xFFCC44FFu32
+priv const RGBA_PREVIEW_LIGHT: u32 = 0xC6C6C6FFu32
+priv const RGBA_PREVIEW_DARK: u32 = 0x2B2D32FFu32
+
+/// Session-only state for the 7-tab `ConfigScreen` (never persisted).
+pub struct ConfigScreenState {
+    /// `true` while this mod owns the open `CONFIG_SCREEN_ID` local screen.
+    pub open: bool
+    /// Active tab index (`0..7`).
+    pub active_tab: u32
+    /// Working copy of `Config` edited in the screen (committed on `Done` or `Escape`).
+    pub draft: Config
+    /// Working copy of non-persistent `debug_enabled`.
+    pub draft_debug: bool
+    /// `true` when any `text_edit` widget had keyboard focus on the last rendered frame.
+    pub text_focused: bool
+    /// Keybind slot (`0..=5`) currently capturing the next key/mouse press, or `-1`.
+    pub capturing_key: i32
+    /// Editable text buffer for `interactionSound`.
+    pub sound_text: str
+    /// `true` when `sound_text` is a valid Minecraft `Identifier`.
+    pub sound_valid: bool
+    /// Editable text buffer for `interactionInterval`.
+    pub interval_text: str
+    /// `true` when `interval_text` is in `1..=1000`.
+    pub interval_valid: bool
+    /// Editable text buffer for `layoutOffset.x`.
+    pub offset_x_text: str
+    /// `true` when `offset_x_text` is a valid integer in `-4096..=4096`.
+    pub offset_x_valid: bool
+    /// Editable text buffer for `layoutOffset.y`.
+    pub offset_y_text: str
+    /// `true` when `offset_y_text` is a valid integer in `-4096..=4096`.
+    pub offset_y_valid: bool
+    /// Sorting tab: `false` edits `startOverrideItems`, `true` edits `endOverrideItems`.
+    pub sorting_edit_end: bool
+    /// Sorting tab: selected row index (`-1` when none).
+    pub sorting_sel: i32
+    /// Sorting tab: text input for adding an item identifier.
+    pub sorting_input: str
+    /// Matching tab: selected tag row index (`-1` when none).
+    pub matching_sel: i32
+    /// Matching tab: text input for adding a tag path.
+    pub matching_input: str
+    /// Policies tab: `false` shows `classPolicies`, `true` shows `screenClassBlacklist`.
+    pub policies_show_blacklist: bool
+    /// Policies tab: selected row index (`-1` when none).
+    pub policies_sel: i32
+    /// Policies tab: text input for adding/updating a policy data string or blacklist class.
+    pub policies_input: str
+    /// Transient inline validation/status message shown near the bottom bar.
+    pub status_err: str
+}
+
+/// Result of rendering one frame of `ConfigScreen`.
+@derive(Copy, Eq)
+pub struct ConfigScreenResult {
+    /// `true` when the player clicked `Done` (save draft and close).
+    pub save_and_close: bool
+    /// `true` when the player clicked `Cancel` (discard draft and close).
+    pub cancel_and_close: bool
+}
+
+/// Creates a zero-allocation empty placeholder `ConfigScreenState` for `std.mem.replace`.
+@budget(max_heap_allocs: 0)
+pub fn config_screen_placeholder() -> ConfigScreenState {
+    ConfigScreenState {
+        open: false
+        active_tab: TAB_GENERAL
+        draft: Config {
+            interaction_interval: INTERACTION_INTERVAL_DEFAULT
+            use_server_acceleration: true
+            use_client_fallback: false
+            optimize_creative_sorting: true
+            auto_op_delay_player: AUTO_OP_DELAY_DEFAULT
+            auto_op_delay_container: AUTO_OP_DELAY_DEFAULT
+            hotbar_scope: .Hotbar
+            extra_slot_scope: .None
+            bundles_use_right_click: false
+            transfer_reverse_order: true
+            always_match_by_type: false
+            type_match_tags: Vec.new<str>()
+            sort_order: .Creative
+            shift_sort_order: .Quantity
+            ctrl_sort_order: .Alphabet
+            alt_sort_order: .RawId
+            use_start_overrides: true
+            start_override_items: Vec.new<str>()
+            use_end_overrides: true
+            end_override_items: Vec.new<str>()
+            play_sound_sort: false
+            play_sound_other: false
+            interaction_sound: ""
+            sound_interval: SOUND_INTERVAL_DEFAULT
+            sound_pitch_min: SOUND_PITCH_MIN_DEFAULT
+            sound_pitch_max: SOUND_PITCH_MAX_DEFAULT
+            sound_volume: SOUND_VOLUME_DEFAULT
+            allow_sound_overlap: true
+            show_buttons: true
+            show_button_tooltips: false
+            anchor_buttons_left: false
+            justify_buttons_top_left: true
+            buttons_horizontal: false
+            dark_mode_buttons: false
+            first_button_op: .Sort
+            second_button_op: .StackFill
+            third_button_op: .MatchTransfer
+            fourth_button_op: .Transfer
+            layout_offset: vec2i(LAYOUT_OFFSET_X_DEFAULT, LAYOUT_OFFSET_Y_DEFAULT)
+            class_policies: Vec.new<ClassPolicy>()
+            screen_class_blacklist: Vec.new<str>()
+            keybinds: keybind_set_default()
+        }
+        draft_debug: false
+        text_focused: false
+        capturing_key: -1i32
+        sound_text: ""
+        sound_valid: true
+        interval_text: ""
+        interval_valid: true
+        offset_x_text: ""
+        offset_x_valid: true
+        offset_y_text: ""
+        offset_y_valid: true
+        sorting_edit_end: false
+        sorting_sel: -1i32
+        sorting_input: ""
+        matching_sel: -1i32
+        matching_input: ""
+        policies_show_blacklist: false
+        policies_sel: -1i32
+        policies_input: ""
+        status_err: ""
+    }
+}
+
+/// Creates a closed `ConfigScreenState`.
+pub fn config_screen_new() -> ConfigScreenState {
+    let d: Config = config_default()
+    ConfigScreenState {
+        open: false
+        active_tab: TAB_GENERAL
+        draft: d
+        draft_debug: false
+        text_focused: false
+        capturing_key: -1i32
+        sound_text: INTERACTION_SOUND_DEFAULT.clone()
+        sound_valid: true
+        interval_text: "$INTERACTION_INTERVAL_DEFAULT"
+        interval_valid: true
+        offset_x_text: "$LAYOUT_OFFSET_X_DEFAULT"
+        offset_x_valid: true
+        offset_y_text: "$LAYOUT_OFFSET_Y_DEFAULT"
+        offset_y_valid: true
+        sorting_edit_end: false
+        sorting_sel: -1i32
+        sorting_input: ""
+        matching_sel: -1i32
+        matching_input: ""
+        policies_show_blacklist: false
+        policies_sel: -1i32
+        policies_input: ""
+        status_err: ""
+    }
+}
+
+/// Initializes `cs` with a fresh copy of `cfg` and `debug_enabled` when opening the screen.
+pub fn config_screen_open(mut cs: ConfigScreenState, cfg: Config, debug_enabled: bool) {
+    cs.open = true
+    cs.draft = config_clone(cfg)
+    cs.draft_debug = debug_enabled
+    cs.text_focused = false
+    cs.capturing_key = -1i32
+    cs.sorting_sel = -1i32
+    cs.sorting_input = ""
+    cs.matching_sel = -1i32
+    cs.matching_input = ""
+    cs.policies_sel = -1i32
+    cs.policies_input = ""
+    cs.status_err = ""
+    sync_text_buffers(mut cs)
+}
+
+/// Clears all transient open/focus/capture state (never persists).
+pub fn config_screen_reset_transient(mut cs: ConfigScreenState) {
+    cs.open = false
+    cs.text_focused = false
+    cs.capturing_key = -1i32
+    cs.status_err = ""
+}
+
+/// Returns `true` when all editable fields in `cs.draft` are currently valid for saving.
+pub fn config_screen_is_valid(cs: ConfigScreenState) -> bool {
+    cs.sound_valid
+        && cs.interval_valid
+        && cs.offset_x_valid
+        && cs.offset_y_valid
+        && button_ops_are_unique(
+            cs.draft.first_button_op,
+            cs.draft.second_button_op,
+            cs.draft.third_button_op,
+            cs.draft.fourth_button_op,
+        )
+}
+
+/// Applies a captured keyboard key while `cs.capturing_key >= 0`.
+/// Pressing `Escape` unbinds the keybind (matching vanilla Controls screen).
+pub fn config_screen_capture_key(mut cs: ConfigScreenState, key: u32) -> bool {
+    if cs.capturing_key < 0i32 || cs.capturing_key > 5i32 {
+        return false
+    }
+    let idx: u32 = cs.capturing_key.to_u32()
+    let kb: KeyBind = if key == marrow.KEY_ESCAPE { keybind_unbound() } else { keybind_key(key) }
+    keybind_set_put(mut cs.draft.keybinds, idx, kb)
+    cs.capturing_key = -1i32
+    true
+}
+
+/// Applies a captured mouse button while `cs.capturing_key >= 0`.
+pub fn config_screen_capture_mouse(mut cs: ConfigScreenState, button: i32) -> bool {
+    if cs.capturing_key < 0i32 || cs.capturing_key > 5i32 {
+        return false
+    }
+    let idx: u32 = cs.capturing_key.to_u32()
+    keybind_set_put(mut cs.draft.keybinds, idx, keybind_mouse(button))
+    cs.capturing_key = -1i32
+    true
+}
+
+/// Resets only the currently active tab's options back to upstream defaults.
+pub fn config_screen_reset_active_tab(mut cs: ConfigScreenState) {
+    let d: Config = config_default()
+    if cs.active_tab == TAB_GENERAL {
+        cs.draft.interaction_interval = d.interaction_interval
+        cs.draft.use_server_acceleration = d.use_server_acceleration
+        cs.draft.use_client_fallback = d.use_client_fallback
+        cs.draft.optimize_creative_sorting = d.optimize_creative_sorting
+        cs.draft.auto_op_delay_player = d.auto_op_delay_player
+        cs.draft.auto_op_delay_container = d.auto_op_delay_container
+        cs.draft.hotbar_scope = d.hotbar_scope
+        cs.draft.extra_slot_scope = d.extra_slot_scope
+        cs.draft.bundles_use_right_click = d.bundles_use_right_click
+        cs.draft.transfer_reverse_order = d.transfer_reverse_order
+        cs.draft_debug = false
+    } else if cs.active_tab == TAB_SORTING {
+        cs.draft.sort_order = d.sort_order
+        cs.draft.shift_sort_order = d.shift_sort_order
+        cs.draft.ctrl_sort_order = d.ctrl_sort_order
+        cs.draft.alt_sort_order = d.alt_sort_order
+        cs.draft.use_start_overrides = d.use_start_overrides
+        cs.draft.start_override_items = Vec.new<str>()
+        cs.draft.use_end_overrides = d.use_end_overrides
+        cs.draft.end_override_items = Vec.new<str>()
+        cs.sorting_sel = -1i32
+        cs.sorting_input = ""
+    } else if cs.active_tab == TAB_MATCHING {
+        cs.draft.always_match_by_type = d.always_match_by_type
+        cs.draft.type_match_tags = default_type_match_tags()
+        cs.matching_sel = -1i32
+        cs.matching_input = ""
+    } else if cs.active_tab == TAB_SOUNDS {
+        cs.draft.play_sound_sort = d.play_sound_sort
+        cs.draft.play_sound_other = d.play_sound_other
+        cs.draft.interaction_sound = INTERACTION_SOUND_DEFAULT.clone()
+        cs.draft.sound_interval = d.sound_interval
+        cs.draft.sound_pitch_min = d.sound_pitch_min
+        cs.draft.sound_pitch_max = d.sound_pitch_max
+        cs.draft.sound_volume = d.sound_volume
+        cs.draft.allow_sound_overlap = d.allow_sound_overlap
+    } else if cs.active_tab == TAB_KEYBINDS {
+        cs.draft.keybinds = keybind_set_default()
+        cs.capturing_key = -1i32
+    } else if cs.active_tab == TAB_BUTTONS {
+        cs.draft.show_buttons = d.show_buttons
+        cs.draft.show_button_tooltips = d.show_button_tooltips
+        cs.draft.anchor_buttons_left = d.anchor_buttons_left
+        cs.draft.justify_buttons_top_left = d.justify_buttons_top_left
+        cs.draft.buttons_horizontal = d.buttons_horizontal
+        cs.draft.dark_mode_buttons = d.dark_mode_buttons
+        cs.draft.first_button_op = d.first_button_op
+        cs.draft.second_button_op = d.second_button_op
+        cs.draft.third_button_op = d.third_button_op
+        cs.draft.fourth_button_op = d.fourth_button_op
+        cs.draft.layout_offset = d.layout_offset
+    } else if cs.active_tab == TAB_POLICIES {
+        if cs.policies_show_blacklist {
+            cs.draft.screen_class_blacklist = default_screen_blacklist()
+        } else {
+            cs.draft.class_policies = default_class_policies()
+        }
+        cs.policies_sel = -1i32
+        cs.policies_input = ""
+    }
+    cs.status_err = ""
+    sync_text_buffers(mut cs)
+}
+
+/// Renders one frame of the 7-tab `ClientSort` configuration screen.
+pub fn render_config_screen(mut cs: ConfigScreenState, lbl: Labels) -> ConfigScreenResult needs { marrow.Ui } {
+    let out: ConfigScreenResult = ConfigScreenResult { save_and_close: false, cancel_and_close: false }
+    let (raw_vw, raw_vh): (f32, f32) = marrow.Ui.viewport()
+    if !std.f32.is_finite(raw_vw) || !std.f32.is_finite(raw_vh) || raw_vw < 160.0f32 || raw_vh < 140.0f32 {
+        return out
+    }
+    let vw: i32 = std.f32.floor(raw_vw).to_i32()
+    let vh: i32 = std.f32.floor(raw_vh).to_i32()
+
+    // Full-viewport dimmed backdrop on Bg layer; capture mouse to prevent world click-through.
+    marrow.Ui.push_layer(.Bg)
+    draw_solid_rect(0i32, 0i32, vw, vh, RGBA_BACKDROP)
+    marrow.Ui.pop_layer()
+    marrow.Ui.capture_mouse()
+
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+
+    // Responsive integer-snapped panel: 540x292 on 640x360, up to 600x324 on 1146x480.
+    let pw: i32 = clamp_i32(vw - 40i32, 300i32, 580i32)
+    let ph: i32 = clamp_i32(vh - 48i32, 220i32, 308i32)
+    let px: i32 = (vw - pw) / 2i32
+    let total_h: i32 = ph + 20i32
+    let py: i32 = clamp_i32((vh - total_h) / 2i32 + 20i32, 24i32, vh - ph - 4i32)
+
+    let panel_r: marrow.Rect = marrow.rect(px.to_f32(), py.to_f32(), pw.to_f32(), ph.to_f32())
+    kit_vanilla.container_panel_sdk(th, UI_CFG_PANEL, "", panel_r)
+
+    // Physically fused 7-tab strip along the top edge of the panel.
+    let tab_labels: [str; 7] = [
+        lbl.tab_general.clone(),
+        lbl.tab_sorting.clone(),
+        lbl.tab_matching.clone(),
+        lbl.tab_sounds.clone(),
+        lbl.tab_keybinds.clone(),
+        lbl.tab_buttons.clone(),
+        lbl.tab_policies.clone(),
+    ]
+    let tab_r: marrow.Rect = marrow.rect((px + 6i32).to_f32(), (py - 20i32).to_f32(), (pw - 12i32).to_f32(), 22.0f32)
+    marrow.Ui.r#region("clientsort.cfg.tabs.excl", tab_r, true)
+    let next_tab: u32 = kit_vanilla.mc_tabs_sdk(th, UI_CFG_TAB_PREFIX, tab_labels, cs.active_tab, tab_r)
+    if next_tab != cs.active_tab && next_tab < CONFIG_TAB_COUNT {
+        cs.active_tab = next_tab
+        cs.capturing_key = -1i32
+        cs.status_err = ""
+        marrow.Ui.set_focus(0u64)
+        cs.text_focused = false
+    }
+
+    // Header title (centered inside panel).
+    let title: str = "${lbl.name} Options"
+    let tw: f32 = marrow.Ui.measure_text(title, 0u8, 1.0f32, 0u8)
+    let tx: i32 = px + (pw - std.f32.floor(tw).to_i32()) / 2i32
+    kit_vanilla.mc_label_styled_sdk("clientsort.cfg.title", title, tx.to_f32(), (py + 7i32).to_f32(), 1.0f32, RGBA_WHITE, true)
+
+    // Content area between header and bottom button bar.
+    let cx: i32 = px + 10i32
+    let cy: i32 = py + 22i32
+    let cw: i32 = pw - 20i32
+    let ch: i32 = ph - 22i32 - 34i32
+
+    let any_focused: bool = false
+    let tip_title: str = ""
+    let tip_body: str = ""
+
+    if cs.active_tab == TAB_GENERAL {
+        render_tab_general(th, mut cs, lbl, cx, cy, cw, ch, mut any_focused, mut tip_title, mut tip_body)
+    } else if cs.active_tab == TAB_SORTING {
+        render_tab_sorting(th, mut cs, lbl, cx, cy, cw, ch, mut any_focused, mut tip_title, mut tip_body)
+    } else if cs.active_tab == TAB_MATCHING {
+        render_tab_matching(th, mut cs, lbl, cx, cy, cw, ch, mut any_focused, mut tip_title, mut tip_body)
+    } else if cs.active_tab == TAB_SOUNDS {
+        render_tab_sounds(th, mut cs, lbl, cx, cy, cw, ch, mut any_focused, mut tip_title, mut tip_body)
+    } else if cs.active_tab == TAB_KEYBINDS {
+        render_tab_keybinds(th, mut cs, lbl, cx, cy, cw, ch, mut tip_title, mut tip_body)
+    } else if cs.active_tab == TAB_BUTTONS {
+        render_tab_buttons(th, mut cs, lbl, cx, cy, cw, ch, mut any_focused, mut tip_title, mut tip_body)
+    } else {
+        render_tab_policies(th, mut cs, lbl, cx, cy, cw, ch, mut any_focused, mut tip_title, mut tip_body)
+    }
+    cs.text_focused = any_focused
+
+    // Bottom bar: Reset Tab (left), status/error (middle), Cancel + Done (right).
+    let by: i32 = py + ph - 28i32
+    if kit_vanilla.mc_button_sdk(th, UI_CFG_RESET_TAB, "Reset Tab", true, marrow.rect(cx.to_f32(), by.to_f32(), 86.0f32, 20.0f32)) {
+        config_screen_reset_active_tab(mut cs)
+    }
+
+    let valid: bool = config_screen_is_valid(cs)
+    let err_msg: str = if !cs.status_err.is_empty() {
+        cs.status_err.clone()
+    } else if !button_ops_are_unique(cs.draft.first_button_op, cs.draft.second_button_op, cs.draft.third_button_op, cs.draft.fourth_button_op) {
+        lbl.err_dup_btn.clone()
+    } else if !cs.sound_valid {
+        "${lbl.interaction_sound}: ${lbl.err_ident}"
+    } else if !cs.interval_valid {
+        "Interval must be 1..1000 ms".clone()
+    } else if !cs.offset_x_valid || !cs.offset_y_valid {
+        "Offset must be -4096..4096".clone()
+    } else {
+        ""
+    }
+    if !err_msg.is_empty() {
+        kit_vanilla.mc_label_styled_sdk("clientsort.cfg.err", err_msg, (cx + 94i32).to_f32(), (by + 6i32).to_f32(), 1.0f32, RGBA_ERR, true)
+    }
+
+    let btn_w: i32 = 88i32
+    let done_x: i32 = cx + cw - btn_w
+    let cancel_x: i32 = done_x - btn_w - 6i32
+    if kit_vanilla.mc_button_sdk(th, UI_CFG_CANCEL, "Cancel", true, marrow.rect(cancel_x.to_f32(), by.to_f32(), btn_w.to_f32(), 20.0f32)) {
+        out.cancel_and_close = true
+    }
+    if kit_vanilla.mc_button_sdk(th, UI_CFG_DONE, "Done", valid, marrow.rect(done_x.to_f32(), by.to_f32(), btn_w.to_f32(), 20.0f32)) {
+        out.save_and_close = true
+    }
+
+    // Hover tooltip drawn last on the Tooltip layer.
+    if !tip_title.is_empty() {
+        if tip_body.is_empty() {
+            let empty: [str; 0] = []
+            kit_vanilla.mc_tooltip_sdk("clientsort.cfg.tip", tip_title, empty)
+        } else {
+            let lines: [str; 1] = [tip_body]
+            kit_vanilla.mc_tooltip_sdk("clientsort.cfg.tip", tip_title, lines)
+        }
+    }
+    out
+}
+
+priv fn render_tab_general(
+    th: kit_vanilla.VanillaTheme,
+    mut cs: ConfigScreenState,
+    lbl: Labels,
+    cx: i32,
+    cy: i32,
+    cw: i32,
+    _ch: i32,
+    mut any_focused: bool,
+    mut tip_title: str,
+    mut tip_body: str,
+) needs { marrow.Ui } {
+    let gap: i32 = 8i32
+    let hw: i32 = (cw - gap) / 2i32
+    let rx: i32 = cx + hw + gap
+    let rh: i32 = 20i32
+    let step: i32 = 25i32
+    let y: i32 = cy + 4i32
+
+    // Row 0: Interaction Interval (label + text_edit + ms) | Use Server Acceleration
+    let r_iv_lbl_w: i32 = hw - 64i32
+    kit_vanilla.mc_label_styled_sdk("clientsort.cfg.g.iv_lbl", "${lbl.interaction_interval} (ms)", cx.to_f32(), (y + 6i32).to_f32(), 1.0f32, RGBA_LABEL, true)
+    let r_iv: marrow.Rect = marrow.rect((cx + r_iv_lbl_w).to_f32(), y.to_f32(), 64.0f32, rh.to_f32())
+    let iv_res: marrow.InputResult = marrow.Ui.text_edit("clientsort.cfg.g.interval", cs.interval_text, "10", 6u32, r_iv, 0u8)
+    if iv_res.focused { any_focused = true }
+    if iv_res.changed {
+        cs.interval_text = iv_res.value
+        match parse_i32_strict(cs.interval_text) {
+            .Some(v) => {
+                if v >= INTERACTION_INTERVAL_MIN && v <= INTERACTION_INTERVAL_MAX {
+                    cs.draft.interaction_interval = v
+                    cs.interval_valid = true
+                } else {
+                    cs.interval_valid = false
+                }
+            },
+            .None => { cs.interval_valid = false },
+        }
+    }
+    if !cs.interval_valid {
+        draw_frame_1px(cx + r_iv_lbl_w, y, 64i32, rh, RGBA_ERR)
+    }
+    if marrow.Ui.hit_test(marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())) {
+        tip_title = lbl.interaction_interval.clone()
+        tip_body = "Min ms between client clicks (1..1000).".clone()
+    }
+
+    let r_usa: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.use_server_acceleration = bool_btn(th, "clientsort.cfg.g.server_accel", lbl.use_server_accel, cs.draft.use_server_acceleration, r_usa)
+    if marrow.Ui.hit_test(r_usa) {
+        tip_title = lbl.use_server_accel.clone()
+        tip_body = "Run operations instantly when supported by the server.".clone()
+    }
+    y += step
+
+    // Row 1: Use Client Fallback | Optimize Creative Sorting
+    let r_ucf: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.use_client_fallback = bool_btn(th, "clientsort.cfg.g.client_fallback", lbl.use_client_fallback, cs.draft.use_client_fallback, r_ucf)
+    if marrow.Ui.hit_test(r_ucf) {
+        tip_title = lbl.use_client_fallback.clone()
+        tip_body = "Retry with client clicks if a server operation fails.".clone()
+    }
+    let r_ocs: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.optimize_creative_sorting = bool_btn(th, "clientsort.cfg.g.opt_creative", lbl.optimize_creative, cs.draft.optimize_creative_sorting, r_ocs)
+    if marrow.Ui.hit_test(r_ocs) {
+        tip_title = lbl.optimize_creative.clone()
+        tip_body = "Cache the creative search-tab order in memory.".clone()
+    }
+    y += step
+
+    // Row 2: Auto Op Delay (Player) | Auto Op Delay (Container)
+    let r_adp: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let adp_f: f32 = kit_vanilla.mc_slider_sdk(
+        th,
+        "clientsort.cfg.g.auto_player",
+        "${lbl.auto_delay_player}: ${cs.draft.auto_op_delay_player}t",
+        cs.draft.auto_op_delay_player.to_f32(),
+        0.0f32,
+        40.0f32,
+        1.0f32,
+        r_adp,
+    )
+    cs.draft.auto_op_delay_player = clamp_i32(std.f32.round(adp_f).to_i32(), AUTO_OP_DELAY_MIN, AUTO_OP_DELAY_MAX)
+    if marrow.Ui.hit_test(r_adp) {
+        tip_title = lbl.auto_delay_player.clone()
+        tip_body = "Ticks to wait before running player auto-op (0..40).".clone()
+    }
+
+    let r_adc: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let adc_f: f32 = kit_vanilla.mc_slider_sdk(
+        th,
+        "clientsort.cfg.g.auto_container",
+        "${lbl.auto_delay_container}: ${cs.draft.auto_op_delay_container}t",
+        cs.draft.auto_op_delay_container.to_f32(),
+        0.0f32,
+        40.0f32,
+        1.0f32,
+        r_adc,
+    )
+    cs.draft.auto_op_delay_container = clamp_i32(std.f32.round(adc_f).to_i32(), AUTO_OP_DELAY_MIN, AUTO_OP_DELAY_MAX)
+    if marrow.Ui.hit_test(r_adc) {
+        tip_title = lbl.auto_delay_container.clone()
+        tip_body = "Ticks to wait before running container auto-op (0..40).".clone()
+    }
+    y += step
+
+    // Row 3: Hotbar Scope | Extra Slot Scope
+    let hs_opts: [str; 3] = [lbl.hs_hotbar.clone(), lbl.hs_inventory.clone(), lbl.hs_none.clone()]
+    let r_hs: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let hs_n: u32 = kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.g.hotbar_scope", lbl.hotbar_scope, hs_opts, hotbar_scope_to_u32(cs.draft.hotbar_scope), r_hs)
+    cs.draft.hotbar_scope = hotbar_scope_from_u32(hs_n)
+    if marrow.Ui.hit_test(r_hs) {
+        tip_title = lbl.hotbar_scope.clone()
+        tip_body = match cs.draft.hotbar_scope {
+            .Hotbar => "Hotbar is processed as a separate inventory.".clone(),
+            .Inventory => "Hotbar is processed with the main inventory.".clone(),
+            .None => "Hotbar is excluded from operations.".clone(),
+        }
+    }
+
+    let es_opts: [str; 4] = [lbl.es_extra.clone(), lbl.es_hotbar.clone(), lbl.es_inventory.clone(), lbl.es_none.clone()]
+    let r_es: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let es_n: u32 = kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.g.extra_scope", lbl.extra_slot_scope, es_opts, extra_scope_to_u32(cs.draft.extra_slot_scope), r_es)
+    cs.draft.extra_slot_scope = extra_scope_from_u32(es_n)
+    if marrow.Ui.hit_test(r_es) {
+        tip_title = lbl.extra_slot_scope.clone()
+        tip_body = match cs.draft.extra_slot_scope {
+            .Extra => "Extra slots are processed as a separate inventory.".clone(),
+            .Hotbar => "Extra slots are merged with the hotbar.".clone(),
+            .Inventory => "Extra slots are merged with the main inventory.".clone(),
+            .None => "Extra slots (armor/offhand) are excluded.".clone(),
+        }
+    }
+    y += step
+
+    // Row 4: Bundles use Right Click | Transfer Reverse Order
+    let r_br: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.bundles_use_right_click = bool_btn(th, "clientsort.cfg.g.bundles_rmb", lbl.bundles_rmb, cs.draft.bundles_use_right_click, r_br)
+    if marrow.Ui.hit_test(r_br) {
+        tip_title = lbl.bundles_rmb.clone()
+        tip_body = "Enable only on 1.21.1 or earlier servers where bundles load on RMB.".clone()
+    }
+    let r_tr: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.transfer_reverse_order = bool_btn(th, "clientsort.cfg.g.transfer_rev", lbl.transfer_reverse, cs.draft.transfer_reverse_order, r_tr)
+    if marrow.Ui.hit_test(r_tr) {
+        tip_title = lbl.transfer_reverse.clone()
+        tip_body = "Scan source inventory backwards during transfers.".clone()
+    }
+    y += step
+
+    // Row 5: Show Debug Info (non-persistent)
+    let r_dbg: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft_debug = bool_btn(th, "clientsort.cfg.g.debug", lbl.show_debug, cs.draft_debug, r_dbg)
+    if marrow.Ui.hit_test(r_dbg) {
+        tip_title = lbl.show_debug.clone()
+        tip_body = "Show slot IDs/scopes and debug logs (resets on restart).".clone()
+    }
+    kit_vanilla.mc_label_styled_sdk("clientsort.cfg.g.dbg_note", "Session-only; resets on restart.", rx.to_f32(), (y + 6i32).to_f32(), 1.0f32, RGBA_MUTED, true)
+}
+
+priv fn render_tab_sorting(
+    th: kit_vanilla.VanillaTheme,
+    mut cs: ConfigScreenState,
+    lbl: Labels,
+    cx: i32,
+    cy: i32,
+    cw: i32,
+    ch: i32,
+    mut any_focused: bool,
+    mut tip_title: str,
+    mut tip_body: str,
+) needs { marrow.Ui } {
+    let gap: i32 = 8i32
+    let hw: i32 = (cw - gap) / 2i32
+    let rx: i32 = cx + hw + gap
+    let rh: i32 = 20i32
+    let y: i32 = cy + 2i32
+
+    let opts: [str; 5] = [
+        lbl.order_none.clone(),
+        lbl.order_alphabet.clone(),
+        lbl.order_creative.clone(),
+        lbl.order_quantity.clone(),
+        lbl.order_raw_id.clone(),
+    ]
+    cs.draft.sort_order = sort_order_from_u32(kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.s.order", lbl.sort_order, opts, sort_order_to_u32(cs.draft.sort_order), marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())))
+    cs.draft.shift_sort_order = sort_order_from_u32(kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.s.shift", lbl.shift_sort_order, opts, sort_order_to_u32(cs.draft.shift_sort_order), marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())))
+    y += 23i32
+    cs.draft.ctrl_sort_order = sort_order_from_u32(kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.s.ctrl", lbl.ctrl_sort_order, opts, sort_order_to_u32(cs.draft.ctrl_sort_order), marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())))
+    cs.draft.alt_sort_order = sort_order_from_u32(kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.s.alt", lbl.alt_sort_order, opts, sort_order_to_u32(cs.draft.alt_sort_order), marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())))
+    y += 24i32
+
+    // Override toggles.
+    cs.draft.use_start_overrides = bool_btn(th, "clientsort.cfg.s.use_start", lbl.use_start_overrides, cs.draft.use_start_overrides, marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32()))
+    cs.draft.use_end_overrides = bool_btn(th, "clientsort.cfg.s.use_end", lbl.use_end_overrides, cs.draft.use_end_overrides, marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32()))
+    y += 24i32
+
+    // Switcher + add/remove bar for Start Items / End Items.
+    let mode_opts: [str; 2] = [
+        "${lbl.start_items} (${cs.draft.start_override_items.len()})",
+        "${lbl.end_items} (${cs.draft.end_override_items.len()})",
+    ]
+    let cur_m: u32 = if cs.sorting_edit_end { 1u32 } else { 0u32 }
+    let nxt_m: u32 = kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.s.list_mode", "List", mode_opts, cur_m, marrow.rect(cx.to_f32(), y.to_f32(), 150.0f32, rh.to_f32()))
+    if nxt_m != cur_m {
+        cs.sorting_edit_end = nxt_m == 1u32
+        cs.sorting_sel = -1i32
+        cs.status_err = ""
+    }
+    let edit_x: i32 = cx + 156i32
+    let edit_w: i32 = cw - 156i32 - 114i32
+    let r_in: marrow.Rect = marrow.rect(edit_x.to_f32(), y.to_f32(), edit_w.to_f32(), rh.to_f32())
+    let in_res: marrow.InputResult = marrow.Ui.text_edit("clientsort.cfg.s.input", cs.sorting_input, "minecraft:red_shulker_box", 128u32, r_in, 0u8)
+    if in_res.focused { any_focused = true }
+    if in_res.changed { cs.sorting_input = in_res.value }
+    if marrow.Ui.hit_test(r_in) {
+        tip_title = if cs.sorting_edit_end { lbl.end_items.clone() } else { lbl.start_items.clone() }
+        tip_body = "Accepts item IDs such as minecraft:red_shulker_box.".clone()
+    }
+
+    let add_clicked: bool = kit_vanilla.mc_button_sdk(th, "clientsort.cfg.s.add", "Add", true, marrow.rect((edit_x + edit_w + 4i32).to_f32(), y.to_f32(), 48.0f32, rh.to_f32()))
+    if add_clicked || in_res.submitted {
+        let t: str = cs.sorting_input.trim()
+        if is_valid_identifier(t) {
+            let norm: str = normalize_identifier(t)
+            if cs.sorting_edit_end {
+                if cs.draft.end_override_items.len() < MAX_CONFIG_LIST_ITEMS {
+                    cs.draft.end_override_items.push(move norm)
+                }
+            } else {
+                if cs.draft.start_override_items.len() < MAX_CONFIG_LIST_ITEMS {
+                    cs.draft.start_override_items.push(move norm)
+                }
+            }
+            cs.sorting_input = ""
+            cs.status_err = ""
+        } else {
+            cs.status_err = lbl.err_ident.clone()
+        }
+    }
+    let list_len: u64 = if cs.sorting_edit_end { cs.draft.end_override_items.len() } else { cs.draft.start_override_items.len() }
+    let can_rm: bool = cs.sorting_sel >= 0i32 && cs.sorting_sel.to_u64() < list_len
+    if kit_vanilla.mc_button_sdk(th, "clientsort.cfg.s.remove", "Remove", can_rm, marrow.rect((edit_x + edit_w + 56i32).to_f32(), y.to_f32(), 58.0f32, rh.to_f32())) {
+        let idx: u64 = cs.sorting_sel.to_u64()
+        if cs.sorting_edit_end {
+            let _ = remove_str_at(mut cs.draft.end_override_items, idx)
+        } else {
+            let _ = remove_str_at(mut cs.draft.start_override_items, idx)
+        }
+        cs.sorting_sel = -1i32
+    }
+    y += 24i32
+
+    let well_h: i32 = (cy + ch) - y
+    if well_h >= 24i32 {
+        let items: [str] = if cs.sorting_edit_end { cs.draft.end_override_items.view_of() } else { cs.draft.start_override_items.view_of() }
+        cs.sorting_sel = render_str_list_well(th, "clientsort.cfg.s.well", items, cs.sorting_sel, "No override items configured.", cx, y, cw, well_h)
+    }
+}
+
+priv fn render_tab_matching(
+    th: kit_vanilla.VanillaTheme,
+    mut cs: ConfigScreenState,
+    lbl: Labels,
+    cx: i32,
+    cy: i32,
+    cw: i32,
+    ch: i32,
+    mut any_focused: bool,
+    mut tip_title: str,
+    mut tip_body: str,
+) needs { marrow.Ui } {
+    let rh: i32 = 20i32
+    let y: i32 = cy + 4i32
+
+    let r_amt: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), cw.to_f32(), rh.to_f32())
+    cs.draft.always_match_by_type = bool_btn(th, "clientsort.cfg.m.always_type", lbl.always_match_type, cs.draft.always_match_by_type, r_amt)
+    if marrow.Ui.hit_test(r_amt) {
+        tip_title = lbl.always_match_type.clone()
+        tip_body = "Restock ignores item components and matches by item type.".clone()
+    }
+    y += 26i32
+
+    kit_vanilla.mc_label_styled_sdk("clientsort.cfg.m.lbl", "${lbl.type_match_tags} (used when Always Match by Type is OFF):", cx.to_f32(), y.to_f32(), 1.0f32, RGBA_MUTED, true)
+    y += 13i32
+
+    let edit_w: i32 = cw - 114i32
+    let r_in: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), edit_w.to_f32(), rh.to_f32())
+    let in_res: marrow.InputResult = marrow.Ui.text_edit("clientsort.cfg.m.input", cs.matching_input, "enchantable/weapon", 128u32, r_in, 0u8)
+    if in_res.focused { any_focused = true }
+    if in_res.changed { cs.matching_input = in_res.value }
+
+    let add_clicked: bool = kit_vanilla.mc_button_sdk(th, "clientsort.cfg.m.add", "Add", true, marrow.rect((cx + edit_w + 4i32).to_f32(), y.to_f32(), 48.0f32, rh.to_f32()))
+    if add_clicked || in_res.submitted {
+        let t: str = cs.matching_input.trim()
+        let stripped: str = if t.starts_with("#") { t[1u64..t.len()].clone() } else { t }
+        if is_valid_identifier(stripped) {
+            if cs.draft.type_match_tags.len() < MAX_CONFIG_LIST_ITEMS {
+                cs.draft.type_match_tags.push(move stripped)
+            }
+            cs.matching_input = ""
+            cs.status_err = ""
+        } else {
+            cs.status_err = lbl.err_ident.clone()
+        }
+    }
+    let can_rm: bool = cs.matching_sel >= 0i32 && cs.matching_sel.to_u64() < cs.draft.type_match_tags.len()
+    if kit_vanilla.mc_button_sdk(th, "clientsort.cfg.m.remove", "Remove", can_rm, marrow.rect((cx + edit_w + 56i32).to_f32(), y.to_f32(), 58.0f32, rh.to_f32())) {
+        let _ = remove_str_at(mut cs.draft.type_match_tags, cs.matching_sel.to_u64())
+        cs.matching_sel = -1i32
+    }
+    y += 24i32
+
+    let well_h: i32 = (cy + ch) - y
+    if well_h >= 24i32 {
+        cs.matching_sel = render_str_list_well(th, "clientsort.cfg.m.well", cs.draft.type_match_tags.view_of(), cs.matching_sel, "No type-match tags configured.", cx, y, cw, well_h)
+    }
+}
+
+priv fn render_tab_sounds(
+    th: kit_vanilla.VanillaTheme,
+    mut cs: ConfigScreenState,
+    lbl: Labels,
+    cx: i32,
+    cy: i32,
+    cw: i32,
+    _ch: i32,
+    mut any_focused: bool,
+    mut tip_title: str,
+    mut tip_body: str,
+) needs { marrow.Ui } {
+    let gap: i32 = 8i32
+    let hw: i32 = (cw - gap) / 2i32
+    let rx: i32 = cx + hw + gap
+    let rh: i32 = 20i32
+    let step: i32 = 26i32
+    let y: i32 = cy + 4i32
+
+    let r_ps: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.play_sound_sort = bool_btn(th, "clientsort.cfg.snd.sort", lbl.play_sound_sort, cs.draft.play_sound_sort, r_ps)
+    if marrow.Ui.hit_test(r_ps) {
+        tip_title = lbl.play_sound_sort.clone()
+        tip_body = "Play sounds when sorting without server acceleration.".clone()
+    }
+    let r_po: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.play_sound_other = bool_btn(th, "clientsort.cfg.snd.other", lbl.play_sound_other, cs.draft.play_sound_other, r_po)
+    if marrow.Ui.hit_test(r_po) {
+        tip_title = lbl.play_sound_other.clone()
+        tip_body = "Play sounds during client-side fill and transfer ops.".clone()
+    }
+    y += step
+
+    // Interaction Sound identifier text edit.
+    let lbl_w: i32 = 126i32
+    kit_vanilla.mc_label_styled_sdk("clientsort.cfg.snd.id_lbl", lbl.interaction_sound, cx.to_f32(), (y + 6i32).to_f32(), 1.0f32, RGBA_LABEL, true)
+    let r_id: marrow.Rect = marrow.rect((cx + lbl_w).to_f32(), y.to_f32(), (cw - lbl_w).to_f32(), rh.to_f32())
+    let id_res: marrow.InputResult = marrow.Ui.text_edit("clientsort.cfg.snd.id", cs.sound_text, INTERACTION_SOUND_DEFAULT, 160u32, r_id, 0u8)
+    if id_res.focused { any_focused = true }
+    if id_res.changed {
+        cs.sound_text = id_res.value
+        let t: str = cs.sound_text.trim()
+        if is_valid_identifier(t) {
+            cs.draft.interaction_sound = move t
+            cs.sound_valid = true
+        } else {
+            cs.sound_valid = false
+        }
+    }
+    if !cs.sound_valid {
+        draw_frame_1px(cx + lbl_w, y, cw - lbl_w, rh, RGBA_ERR)
+    }
+    y += step
+
+    // Sound Interval | Allow Overlap
+    let r_si: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let si_f: f32 = kit_vanilla.mc_slider_sdk(
+        th,
+        "clientsort.cfg.snd.interval",
+        "${lbl.sound_interval}: ${cs.draft.sound_interval} ms",
+        cs.draft.sound_interval.to_f32(),
+        1.0f32,
+        100.0f32,
+        1.0f32,
+        r_si,
+    )
+    cs.draft.sound_interval = clamp_i32(std.f32.round(si_f).to_i32(), SOUND_INTERVAL_MIN, SOUND_INTERVAL_MAX)
+    if marrow.Ui.hit_test(r_si) {
+        tip_title = lbl.sound_interval.clone()
+        tip_body = "Minimum ms between starting interaction sounds (1..100).".clone()
+    }
+
+    let r_ov: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.allow_sound_overlap = bool_btn(th, "clientsort.cfg.snd.overlap", lbl.allow_sound_overlap, cs.draft.allow_sound_overlap, r_ov)
+    if marrow.Ui.hit_test(r_ov) {
+        tip_title = lbl.allow_sound_overlap.clone()
+        tip_body = "Keep the previous sound playing when starting a new one.".clone()
+    }
+    y += step
+
+    // Minimum Pitch | Maximum Pitch (enforcing min <= max).
+    let r_pmin: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let pmin: f32 = kit_vanilla.mc_slider_sdk(
+        th,
+        "clientsort.cfg.snd.pmin",
+        "${lbl.sound_pitch_min}: ${format_f32_2(cs.draft.sound_pitch_min)}",
+        cs.draft.sound_pitch_min,
+        SOUND_PITCH_MIN,
+        SOUND_PITCH_MAX,
+        0.05f32,
+        r_pmin,
+    )
+    cs.draft.sound_pitch_min = clamp_f32_safe(pmin, SOUND_PITCH_MIN, SOUND_PITCH_MAX, SOUND_PITCH_MIN_DEFAULT)
+    if cs.draft.sound_pitch_max < cs.draft.sound_pitch_min {
+        cs.draft.sound_pitch_max = cs.draft.sound_pitch_min
+    }
+
+    let r_pmax: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let pmax: f32 = kit_vanilla.mc_slider_sdk(
+        th,
+        "clientsort.cfg.snd.pmax",
+        "${lbl.sound_pitch_max}: ${format_f32_2(cs.draft.sound_pitch_max)}",
+        cs.draft.sound_pitch_max,
+        SOUND_PITCH_MIN,
+        SOUND_PITCH_MAX,
+        0.05f32,
+        r_pmax,
+    )
+    cs.draft.sound_pitch_max = clamp_f32_safe(pmax, SOUND_PITCH_MIN, SOUND_PITCH_MAX, SOUND_PITCH_MAX_DEFAULT)
+    if cs.draft.sound_pitch_min > cs.draft.sound_pitch_max {
+        cs.draft.sound_pitch_min = cs.draft.sound_pitch_max
+    }
+    y += step
+
+    // Volume slider.
+    let vol_pct: i32 = std.f32.round(cs.draft.sound_volume * 100.0f32).to_i32()
+    let r_vol: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), cw.to_f32(), rh.to_f32())
+    let vol: f32 = kit_vanilla.mc_slider_sdk(
+        th,
+        "clientsort.cfg.snd.volume",
+        "${lbl.sound_volume}: $vol_pct%",
+        cs.draft.sound_volume,
+        SOUND_VOLUME_MIN,
+        SOUND_VOLUME_MAX,
+        0.01f32,
+        r_vol,
+    )
+    cs.draft.sound_volume = clamp_f32_safe(vol, SOUND_VOLUME_MIN, SOUND_VOLUME_MAX, SOUND_VOLUME_DEFAULT)
+}
+
+priv fn render_tab_keybinds(
+    th: kit_vanilla.VanillaTheme,
+    mut cs: ConfigScreenState,
+    lbl: Labels,
+    cx: i32,
+    cy: i32,
+    cw: i32,
+    _ch: i32,
+    mut tip_title: str,
+    mut tip_body: str,
+) needs { marrow.Ui } {
+    let names: [str; 6] = [
+        lbl.key_edit.clone(),
+        lbl.key_cancel_auto.clone(),
+        lbl.op_sort.clone(),
+        lbl.op_stack_fill.clone(),
+        lbl.op_match_transfer.clone(),
+        lbl.op_transfer.clone(),
+    ]
+    let defs: KeybindSet = keybind_set_default()
+    let y: i32 = cy + 6i32
+    kit_vanilla.mc_label_styled_sdk("clientsort.cfg.k.hint", "Click a binding, then press a key (or Escape to unbind).", cx.to_f32(), y.to_f32(), 1.0f32, RGBA_MUTED, true)
+    y += 16i32
+
+    let reset_w: i32 = 56i32
+    let bind_w: i32 = 148i32
+    let reset_x: i32 = cx + cw - reset_w
+    let bind_x: i32 = reset_x - bind_w - 6i32
+
+    let i: u32 = 0u32
+    while i < 6u32 {
+        let cur: KeyBind = keybind_set_get(cs.draft.keybinds, i)
+        let def: KeyBind = keybind_set_get(defs, i)
+        let is_cap: bool = cs.capturing_key == i.to_i32()
+        kit_vanilla.mc_label_styled_sdk("clientsort.cfg.k.lbl.$i", names[i.to_u64()], (cx + 4i32).to_f32(), (y + 6i32).to_f32(), 1.0f32, RGBA_LABEL, true)
+
+        let btn_txt: str = if is_cap {
+            "> Press a key <".clone()
+        } else {
+            keybind_display_name(cur)
+        }
+        let r_b: marrow.Rect = marrow.rect(bind_x.to_f32(), y.to_f32(), bind_w.to_f32(), 20.0f32)
+        if kit_vanilla.mc_button_sdk(th, "clientsort.cfg.k.bind.$i", btn_txt, true, r_b) {
+            cs.capturing_key = if is_cap { -1i32 } else { i.to_i32() }
+        }
+        if is_cap {
+            draw_frame_1px(bind_x, y, bind_w, 20i32, RGBA_GOLD)
+        }
+        if marrow.Ui.hit_test(r_b) && i == 2u32 {
+            tip_title = lbl.op_sort.clone()
+            tip_body = "Hold Shift, Ctrl, or Alt while sorting for alternate orders.".clone()
+        }
+        if kit_vanilla.mc_button_sdk(th, "clientsort.cfg.k.reset.$i", "Reset", cur != def, marrow.rect(reset_x.to_f32(), y.to_f32(), reset_w.to_f32(), 20.0f32)) {
+            keybind_set_put(mut cs.draft.keybinds, i, def)
+            if is_cap { cs.capturing_key = -1i32 }
+        }
+        y += 26i32
+        i += 1u32
+    }
+}
+
+priv fn render_tab_buttons(
+    th: kit_vanilla.VanillaTheme,
+    mut cs: ConfigScreenState,
+    lbl: Labels,
+    cx: i32,
+    cy: i32,
+    cw: i32,
+    ch: i32,
+    mut any_focused: bool,
+    mut tip_title: str,
+    mut tip_body: str,
+) needs { marrow.Ui } {
+    let gap: i32 = 8i32
+    let hw: i32 = (cw - gap) / 2i32
+    let rx: i32 = cx + hw + gap
+    let rh: i32 = 20i32
+    let step: i32 = 23i32
+    let y: i32 = cy + 2i32
+
+    cs.draft.show_buttons = bool_btn(th, "clientsort.cfg.b.show", lbl.show_buttons, cs.draft.show_buttons, marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32()))
+    cs.draft.show_button_tooltips = bool_btn(th, "clientsort.cfg.b.tips", lbl.show_button_tooltips, cs.draft.show_button_tooltips, marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32()))
+    y += step
+
+    cs.draft.anchor_buttons_left = bool_btn(th, "clientsort.cfg.b.anchor_left", lbl.anchor_left, cs.draft.anchor_buttons_left, marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32()))
+    cs.draft.justify_buttons_top_left = bool_btn(th, "clientsort.cfg.b.justify_tl", lbl.justify_top_left, cs.draft.justify_buttons_top_left, marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32()))
+    y += step
+
+    cs.draft.buttons_horizontal = bool_btn(th, "clientsort.cfg.b.horiz", lbl.buttons_horizontal, cs.draft.buttons_horizontal, marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32()))
+    let r_dm: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.dark_mode_buttons = bool_btn(th, "clientsort.cfg.b.dark", lbl.dark_mode, cs.draft.dark_mode_buttons, r_dm)
+    if marrow.Ui.hit_test(r_dm) {
+        tip_title = lbl.dark_mode.clone()
+        tip_body = "Uses the bundled clientsort-dark-mode 13x13 button sprites.".clone()
+    }
+    y += step
+
+    // 4 button operation order selectors.
+    let op_opts: [str; 4] = [
+        lbl.op_sort.clone(),
+        lbl.op_stack_fill.clone(),
+        lbl.op_match_transfer.clone(),
+        lbl.op_transfer.clone(),
+    ]
+    let r_o1: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let r_o2: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.first_button_op = op_from_u32(kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.b.op1", lbl.first_btn_op, op_opts, op_to_u32(cs.draft.first_button_op), r_o1)) ?? .Sort
+    cs.draft.second_button_op = op_from_u32(kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.b.op2", lbl.second_btn_op, op_opts, op_to_u32(cs.draft.second_button_op), r_o2)) ?? .StackFill
+    y += step
+    let r_o3: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    let r_o4: marrow.Rect = marrow.rect(rx.to_f32(), y.to_f32(), hw.to_f32(), rh.to_f32())
+    cs.draft.third_button_op = op_from_u32(kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.b.op3", lbl.third_btn_op, op_opts, op_to_u32(cs.draft.third_button_op), r_o3)) ?? .MatchTransfer
+    cs.draft.fourth_button_op = op_from_u32(kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.b.op4", lbl.fourth_btn_op, op_opts, op_to_u32(cs.draft.fourth_button_op), r_o4)) ?? .Transfer
+    if !button_ops_are_unique(cs.draft.first_button_op, cs.draft.second_button_op, cs.draft.third_button_op, cs.draft.fourth_button_op) {
+        draw_frame_1px(cx, y - step, hw, rh, RGBA_ERR)
+        draw_frame_1px(rx, y - step, hw, rh, RGBA_ERR)
+        draw_frame_1px(cx, y, hw, rh, RGBA_ERR)
+        draw_frame_1px(rx, y, hw, rh, RGBA_ERR)
+    }
+    y += step + 2i32
+
+    // Default Offset X / Y text edits.
+    kit_vanilla.mc_label_styled_sdk("clientsort.cfg.b.ox_lbl", "${lbl.offset_x}:", cx.to_f32(), (y + 6i32).to_f32(), 1.0f32, RGBA_LABEL, true)
+    let ox_res: marrow.InputResult = marrow.Ui.text_edit("clientsort.cfg.b.ox", cs.offset_x_text, "-4", 6u32, marrow.rect((cx + 58i32).to_f32(), y.to_f32(), 58.0f32, rh.to_f32()), 0u8)
+    if ox_res.focused { any_focused = true }
+    if ox_res.changed {
+        cs.offset_x_text = ox_res.value
+        match parse_i32_strict(cs.offset_x_text) {
+            .Some(v) => {
+                if v >= -4096i32 && v <= 4096i32 {
+                    cs.draft.layout_offset.x = v
+                    cs.offset_x_valid = true
+                } else {
+                    cs.offset_x_valid = false
+                }
+            },
+            .None => { cs.offset_x_valid = false },
+        }
+    }
+    if !cs.offset_x_valid { draw_frame_1px(cx + 58i32, y, 58i32, rh, RGBA_ERR) }
+
+    kit_vanilla.mc_label_styled_sdk("clientsort.cfg.b.oy_lbl", "${lbl.offset_y}:", (cx + 128i32).to_f32(), (y + 6i32).to_f32(), 1.0f32, RGBA_LABEL, true)
+    let oy_res: marrow.InputResult = marrow.Ui.text_edit("clientsort.cfg.b.oy", cs.offset_y_text, "0", 6u32, marrow.rect((cx + 186i32).to_f32(), y.to_f32(), 58.0f32, rh.to_f32()), 0u8)
+    if oy_res.focused { any_focused = true }
+    if oy_res.changed {
+        cs.offset_y_text = oy_res.value
+        match parse_i32_strict(cs.offset_y_text) {
+            .Some(v) => {
+                if v >= -4096i32 && v <= 4096i32 {
+                    cs.draft.layout_offset.y = v
+                    cs.offset_y_valid = true
+                } else {
+                    cs.offset_y_valid = false
+                }
+            },
+            .None => { cs.offset_y_valid = false },
+        }
+    }
+    if !cs.offset_y_valid { draw_frame_1px(cx + 186i32, y, 58i32, rh, RGBA_ERR) }
+
+    // Live 13x13 upstream sprite preview strip (container down, player up, highlighted, disabled).
+    let prev_y: i32 = y + 26i32
+    let prev_h: i32 = (cy + ch) - prev_y
+    if prev_h >= 40i32 {
+        let well_r: marrow.Rect = marrow.rect(cx.to_f32(), prev_y.to_f32(), cw.to_f32(), prev_h.to_f32())
+        let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "clientsort.cfg.b.preview", well_r)
+        let ix: i32 = inner.x.to_i32()
+        let iy: i32 = inner.y.to_i32()
+        let iw: i32 = inner.w.to_i32()
+        let ih: i32 = inner.h.to_i32()
+        let bg: u32 = if cs.draft.dark_mode_buttons { RGBA_PREVIEW_DARK } else { RGBA_PREVIEW_LIGHT }
+        let ink: u32 = if cs.draft.dark_mode_buttons { RGBA_LABEL } else { 0x333333FFu32 }
+        draw_solid_rect(ix, iy, iw, ih, bg)
+
+        let ops: [Operation; 4] = config_button_ops(cs.draft)
+        let row_y: i32 = iy + (ih - 13i32) / 2i32 + 4i32
+        let hdr_y: i32 = row_y - 12i32
+        let col_w: i32 = iw / 4i32
+
+        kit_vanilla.mc_label_styled_sdk("clientsort.cfg.b.pv0", "Container", (ix + 8i32).to_f32(), hdr_y.to_f32(), 1.0f32, ink, cs.draft.dark_mode_buttons)
+        kit_vanilla.mc_label_styled_sdk("clientsort.cfg.b.pv1", "Player", (ix + col_w + 8i32).to_f32(), hdr_y.to_f32(), 1.0f32, ink, cs.draft.dark_mode_buttons)
+        kit_vanilla.mc_label_styled_sdk("clientsort.cfg.b.pv2", "Hovered", (ix + col_w * 2i32 + 8i32).to_f32(), hdr_y.to_f32(), 1.0f32, ink, cs.draft.dark_mode_buttons)
+        kit_vanilla.mc_label_styled_sdk("clientsort.cfg.b.pv3", "Disabled", (ix + col_w * 3i32 + 8i32).to_f32(), hdr_y.to_f32(), 1.0f32, ink, cs.draft.dark_mode_buttons)
+
+        let k: u64 = 0u64
+        while k < 4u64 {
+            let dx: i32 = k.to_i32() * (BUTTON_WIDTH + BUTTON_SPACING + 1i32)
+            let op: Operation = ops[k]
+            let _ = draw_trigger_sprite(op, false, true, false, true, cs.draft.dark_mode_buttons, ix + 8i32 + dx, row_y)
+            let _ = draw_trigger_sprite(op, true, true, false, true, cs.draft.dark_mode_buttons, ix + col_w + 8i32 + dx, row_y)
+            let _ = draw_trigger_sprite(op, false, true, true, true, cs.draft.dark_mode_buttons, ix + col_w * 2i32 + 8i32 + dx, row_y)
+            let _ = draw_trigger_sprite(op, false, false, false, k != 3u64, cs.draft.dark_mode_buttons, ix + col_w * 3i32 + 8i32 + dx, row_y)
+            k += 1u64
+        }
+    }
+}
+
+priv fn render_tab_policies(
+    th: kit_vanilla.VanillaTheme,
+    mut cs: ConfigScreenState,
+    lbl: Labels,
+    cx: i32,
+    cy: i32,
+    cw: i32,
+    ch: i32,
+    mut any_focused: bool,
+    mut tip_title: str,
+    mut tip_body: str,
+) needs { marrow.Ui } {
+    let rh: i32 = 20i32
+    let y: i32 = cy + 2i32
+
+    let mode_opts: [str; 2] = [
+        "${lbl.class_policies} (${cs.draft.class_policies.len()})",
+        "${lbl.screen_blacklist} (${cs.draft.screen_class_blacklist.len()})",
+    ]
+    let cur_m: u32 = if cs.policies_show_blacklist { 1u32 } else { 0u32 }
+    let nxt_m: u32 = kit_vanilla.mc_cycle_button_sdk(th, "clientsort.cfg.p.mode", "", mode_opts, cur_m, marrow.rect(cx.to_f32(), y.to_f32(), 210.0f32, rh.to_f32()))
+    if nxt_m != cur_m {
+        cs.policies_show_blacklist = nxt_m == 1u32
+        cs.policies_sel = -1i32
+        cs.policies_input = ""
+        cs.status_err = ""
+    }
+
+    let r_help: marrow.Rect = marrow.rect((cx + cw - 96i32).to_f32(), y.to_f32(), 96.0f32, rh.to_f32())
+    let _ = kit_vanilla.mc_button_sdk(th, "clientsort.cfg.p.help", lbl.ed_instructions, false, r_help)
+    if marrow.Ui.hit_test(r_help) {
+        tip_title = "Policy Data Format".clone()
+        tip_body = CLASS_POLICY_FORMAT_HINT.clone()
+    }
+    y += 24i32
+
+    // Edit bar: text_edit + Save/Add + Remove
+    let edit_w: i32 = cw - 126i32
+    let ph_txt: str = if cs.policies_show_blacklist {
+        "com.example.SomeScreen"
+    } else {
+        "net.minecraft.world.inventory.ChestMenu/,()/0,2,2,2,2,0/0,()"
+    }
+    let r_in: marrow.Rect = marrow.rect(cx.to_f32(), y.to_f32(), edit_w.to_f32(), rh.to_f32())
+    let in_res: marrow.InputResult = marrow.Ui.text_edit("clientsort.cfg.p.input", cs.policies_input, ph_txt, 512u32, r_in, 0u8)
+    if in_res.focused { any_focused = true }
+    if in_res.changed { cs.policies_input = in_res.value }
+
+    let add_clicked: bool = kit_vanilla.mc_button_sdk(th, "clientsort.cfg.p.add", "Save", true, marrow.rect((cx + edit_w + 4i32).to_f32(), y.to_f32(), 58.0f32, rh.to_f32()))
+    if add_clicked || in_res.submitted {
+        let t: str = cs.policies_input.trim()
+        if cs.policies_show_blacklist {
+            if is_valid_policy_class_name(t) {
+                if !is_screen_blacklisted(cs.draft.screen_class_blacklist.view_of(), t)
+                    && cs.draft.screen_class_blacklist.len() < MAX_CONFIG_LIST_ITEMS
+                {
+                    cs.draft.screen_class_blacklist.push(move t)
+                }
+                cs.policies_input = ""
+                cs.status_err = ""
+            } else {
+                cs.status_err = "Invalid screen class name".clone()
+            }
+        } else {
+            match class_policy_from_data_string(t) {
+                .Some(cp) => {
+                    upsert_class_policy(mut cs.draft.class_policies, move cp)
+                    cs.status_err = ""
+                },
+                .None => {
+                    cs.status_err = "Invalid policy format".clone()
+                },
+            }
+        }
+    }
+
+    let count: u64 = if cs.policies_show_blacklist { cs.draft.screen_class_blacklist.len() } else { cs.draft.class_policies.len() }
+    let can_rm: bool = cs.policies_sel >= 0i32 && cs.policies_sel.to_u64() < count
+    if kit_vanilla.mc_button_sdk(th, "clientsort.cfg.p.remove", "Remove", can_rm, marrow.rect((cx + edit_w + 66i32).to_f32(), y.to_f32(), 60.0f32, rh.to_f32())) {
+        let idx: u64 = cs.policies_sel.to_u64()
+        if cs.policies_show_blacklist {
+            let _ = remove_str_at(mut cs.draft.screen_class_blacklist, idx)
+        } else {
+            let _ = remove_class_policy_at(mut cs.draft.class_policies, idx)
+        }
+        cs.policies_sel = -1i32
+        cs.policies_input = ""
+    }
+    y += 24i32
+
+    let well_h: i32 = (cy + ch) - y
+    if well_h >= 24i32 {
+        let prev_sel: i32 = cs.policies_sel
+        if cs.policies_show_blacklist {
+            cs.policies_sel = render_str_list_well(th, "clientsort.cfg.p.well", cs.draft.screen_class_blacklist.view_of(), cs.policies_sel, "No blacklisted screens.", cx, y, cw, well_h)
+            if cs.policies_sel != prev_sel && cs.policies_sel >= 0i32 && cs.policies_sel.to_u64() < cs.draft.screen_class_blacklist.len() {
+                cs.policies_input = cs.draft.screen_class_blacklist[cs.policies_sel.to_u64()].clone()
+            }
+        } else {
+            let rows: Vec<str> = Vec.with_capacity<str>(cs.draft.class_policies.len())
+            let i: u64 = 0u64
+            while i < cs.draft.class_policies.len() {
+                rows.push(class_policy_to_data_string(cs.draft.class_policies[i]))
+                i += 1u64
+            }
+            cs.policies_sel = render_str_list_well(th, "clientsort.cfg.p.well", rows.view_of(), cs.policies_sel, "No class policies configured.", cx, y, cw, well_h)
+            if cs.policies_sel != prev_sel && cs.policies_sel >= 0i32 && cs.policies_sel.to_u64() < rows.len() {
+                cs.policies_input = rows[cs.policies_sel.to_u64()].clone()
+                cs.status_err = ""
+            }
+        }
+    }
+}
+
+priv fn render_str_list_well(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    items: [str],
+    selected: i32,
+    empty_hint: str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> i32 needs { marrow.Ui } {
+    let sb_w: i32 = 8i32
+    let well_w: i32 = if w > sb_w + 16i32 { w - sb_w - 2i32 } else { w }
+    let well_r: marrow.Rect = marrow.rect(x.to_f32(), y.to_f32(), well_w.to_f32(), h.to_f32())
+    let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, id, well_r)
+    let row_h: f32 = 14.0f32
+    let content_h: f32 = items.len().to_f32() * row_h
+    let track: marrow.Rect = marrow.rect((x + well_w + 2i32).to_f32(), y.to_f32(), sb_w.to_f32(), h.to_f32())
+    let scroll_y: f32 = std.f32.floor(kit_vanilla.chunky_scrollbar(th, "$id.sb", track, inner, content_h, inner.h, row_h))
+
+    let next_sel: i32 = selected
+    marrow.Ui.push_clip(inner)
+    if items.is_empty() {
+        kit_vanilla.mc_label_styled_sdk("$id.empty", empty_hint, inner.x + 6.0f32, inner.y + 6.0f32, 1.0f32, RGBA_MUTED, true)
+    } else {
+        let i: u64 = 0u64
+        while i < items.len() {
+            let ry: f32 = std.f32.floor(inner.y + i.to_f32() * row_h - scroll_y)
+            if ry + row_h > inner.y && ry < inner.y + inner.h {
+                let rr: marrow.Rect = marrow.rect(inner.x, ry, inner.w, row_h)
+                if kit_vanilla.mc_list_row_sdk(th, "$id.row.$i", items[i], selected == i.to_i32(), rr) {
+                    next_sel = i.to_i32()
+                }
+            }
+            i += 1u64
+        }
+    }
+    marrow.Ui.pop_clip()
+    next_sel
+}
+
+priv fn bool_btn(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    label: str,
+    val: bool,
+    r: marrow.Rect,
+) -> bool needs { marrow.Ui } {
+    let opts: [str; 2] = ["OFF".clone(), "ON".clone()]
+    let cur: u32 = if val { 1u32 } else { 0u32 }
+    let next: u32 = kit_vanilla.mc_cycle_button_sdk(th, id, label, opts, cur, r)
+    next == 1u32
+}
+
+priv fn sync_text_buffers(mut cs: ConfigScreenState) {
+    cs.sound_text = cs.draft.interaction_sound.clone()
+    cs.sound_valid = is_valid_identifier(cs.sound_text.trim())
+    cs.interval_text = "${cs.draft.interaction_interval}"
+    cs.interval_valid = cs.draft.interaction_interval >= INTERACTION_INTERVAL_MIN
+        && cs.draft.interaction_interval <= INTERACTION_INTERVAL_MAX
+    cs.offset_x_text = "${cs.draft.layout_offset.x}"
+    cs.offset_x_valid = true
+    cs.offset_y_text = "${cs.draft.layout_offset.y}"
+    cs.offset_y_valid = true
+}

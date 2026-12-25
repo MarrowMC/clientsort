@@ -1,0 +1,1373 @@
+namespace clientsort
+
+// Inline 13x13 trigger-button layout & sprite rendering (`TriggerButtonManager`
+// + `TriggerButton`), interactive `SelectorScreen` and `EditorScreen` overlays
+// (with drag/arrow repositioning, RMB visibility, Shift+RMB op toggle, slot
+// ignoring, split-on-class/title, confirm modals, clipboard copy), debug slot
+// overlay, and centered error overlay message.
+
+/// RGBA color: solid red for disabled-op strike line and ignored-slot `X`.
+pub const RGBA_RED: u32 = 0xFF3333FFu32
+/// RGBA color: crisp white.
+pub const RGBA_WHITE: u32 = 0xFFFFFFFFu32
+/// RGBA color: muted gray for editor trace lines.
+pub const RGBA_TRACE: u32 = 0xBBBBBBFFu32
+/// RGBA color: translucent dark backdrop for `SelectorScreen` (heavier dim).
+pub const RGBA_SELECTOR_DIM: u32 = 0x000000B0u32
+/// RGBA color: translucent dark backdrop for `EditorScreen` (light dim so slots stay readable).
+pub const RGBA_EDITOR_DIM: u32 = 0x00000066u32
+/// RGBA color: sharp translucent plate for error overlay messages.
+pub const RGBA_OVERLAY_BG: u32 = 0x100A12E0u32
+/// RGBA color: crisp 1px border for error overlay plate.
+pub const RGBA_OVERLAY_BORDER: u32 = 0xAA3333FFu32
+
+/// Emits a sharp, integer-snapped solid rectangle (`radius_px == 0`).
+pub fn draw_solid_rect(x: i32, y: i32, w: i32, h: i32, rgba: u32) needs { marrow.Ui } {
+    if w <= 0i32 || h <= 0i32 {
+        return
+    }
+    marrow.Ui.surface(
+        marrow.rect(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32()),
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT
+            rgba0: rgba
+            rgba1: 0u32
+            radius_px: 0u8
+            border_half_px: 0u8
+            uv: (0u16, 0u16, 0u16, 0u16)
+            aux: (0u8, 0u8, 0u8, 0u8)
+            flags: 0u8
+        },
+    )
+}
+
+/// Emits a crisp 1px rectangular outline (`radius_px == 0`).
+pub fn draw_frame_1px(x: i32, y: i32, w: i32, h: i32, rgba: u32) needs { marrow.Ui } {
+    if w <= 0i32 || h <= 0i32 {
+        return
+    }
+    draw_solid_rect(x, y, w, 1i32, rgba)
+    if h > 1i32 {
+        draw_solid_rect(x, y + h - 1i32, w, 1i32, rgba)
+    }
+    if h > 2i32 {
+        draw_solid_rect(x, y + 1i32, 1i32, h - 2i32, rgba)
+        if w > 1i32 {
+            draw_solid_rect(x + w - 1i32, y + 1i32, 1i32, h - 2i32, rgba)
+        }
+    }
+}
+
+/// Draws a crisp pixel-art 7x7 red `X` marker for ignored/locked slots (no missing-glyph emoji dependency).
+pub fn draw_ignored_slot_mark(x: i32, y: i32) needs { marrow.Ui } {
+    let i: i32 = 0i32
+    while i < 7i32 {
+        draw_solid_rect(x + i + 1i32, y + i + 1i32, 1i32, 1i32, 0x000000CCu32)
+        draw_solid_rect(x + (6i32 - i) + 1i32, y + i + 1i32, 1i32, 1i32, 0x000000CCu32)
+        i += 1i32
+    }
+    i = 0i32
+    while i < 7i32 {
+        draw_solid_rect(x + i, y + i, 1i32, 1i32, RGBA_RED)
+        draw_solid_rect(x + (6i32 - i), y + i, 1i32, 1i32, RGBA_RED)
+        i += 1i32
+    }
+}
+
+/// Returns the `.clot` `ASSET_VFS` path of the 13x13 trigger-button sprite PNG.
+pub fn trigger_sprite_path(
+    op: Operation,
+    is_player_inv: bool,
+    active: bool,
+    highlighted: bool,
+    dark_mode: bool,
+) -> str {
+    let dir: str = if dark_mode { "widget_dark" } else { "widget" }
+    let base: str = match op {
+        .Sort => "sort",
+        .StackFill => if is_player_inv { "stack_fill_up" } else { "stack_fill_down" },
+        .MatchTransfer => if is_player_inv { "match_transfer_up" } else { "match_transfer_down" },
+        .Transfer => if is_player_inv { "transfer_up" } else { "transfer_down" },
+    }
+    let suffix: str = if !active {
+        "_disabled"
+    } else if highlighted {
+        "_highlighted"
+    } else {
+        ""
+    }
+    "assets/clientsort/textures/gui/sprites/$dir/$base$suffix.png"
+}
+
+/// Draws one 13x13 trigger-button sprite at `(x, y)` via `marrow.Ui.sprite`, returning `true` on hit.
+pub fn draw_trigger_sprite(
+    op: Operation,
+    is_player_inv: bool,
+    active: bool,
+    highlighted: bool,
+    operation_allowed: bool,
+    dark_mode: bool,
+    x: i32,
+    y: i32,
+) -> bool needs { marrow.Ui } {
+    let path: str = trigger_sprite_path(op, is_player_inv, active, highlighted, dark_mode)
+    let key: u64 = prim.id_hash_full(path)
+    let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, 13.0f32, 13.0f32)
+    let dst: marrow.Rect = marrow.rect(x.to_f32(), y.to_f32(), 13.0f32, 13.0f32)
+    let ok: bool = marrow.Ui.sprite(key, src, dst, RGBA_WHITE)
+    if !operation_allowed {
+        // Matches upstream `TriggerButton.extractContents` red horizontal strike line.
+        draw_solid_rect(x, y + BUTTON_HEIGHT / 2i32, BUTTON_WIDTH, 1i32, RGBA_RED)
+    }
+    ok
+}
+
+/// One computed inline trigger button (`TriggerButton`).
+pub struct TriggerBtn {
+    /// Operation bound to this button.
+    pub op: Operation
+    /// `true` for player-inventory side, `false` for container side.
+    pub is_player_inv: bool
+    /// Anchor reference slot index in `slots`.
+    pub ref_slot: u16
+    /// Reference slot's menu-relative X (`slot.x - left_pos`).
+    pub ref_rel_x: i32
+    /// Reference slot's menu-relative Y (`slot.y - top_pos`).
+    pub ref_rel_y: i32
+    /// Whether anchored to the left side of the menu/slot.
+    pub reference_left: bool
+    /// Active matching `ClassPolicy` key, or `""` when unset.
+    pub active_policy_key: str
+    /// Lowest-level reference class name (`getObj(container, menu)`).
+    pub lowest_policy_key: str
+    /// Offset in logical GUI pixels from the anchor point.
+    pub offset: Vec2i
+    /// `true` to anchor from reference slot edge; `false` from menu edge.
+    pub offset_from_slot: bool
+    /// Whether the operation is allowed by policy (`!= Policy.None`).
+    pub operation_allowed: bool
+    /// Whether the button is enabled/shown in its policy (`Policy.KeybindButton`).
+    pub active: bool
+    /// Whether the button is currently rendered and clickable on the screen.
+    pub visible: bool
+    /// Whether this button should schedule an `autoOp` on screen open.
+    pub auto_press: bool
+    /// Clamped live logical GUI X coordinate.
+    pub x: i32
+    /// Clamped live logical GUI Y coordinate.
+    pub y: i32
+}
+
+/// Clones a `TriggerBtn`.
+pub fn trigger_btn_clone(b: TriggerBtn) -> TriggerBtn {
+    TriggerBtn {
+        op: b.op
+        is_player_inv: b.is_player_inv
+        ref_slot: b.ref_slot
+        ref_rel_x: b.ref_rel_x
+        ref_rel_y: b.ref_rel_y
+        reference_left: b.reference_left
+        active_policy_key: b.active_policy_key.clone()
+        lowest_policy_key: b.lowest_policy_key.clone()
+        offset: b.offset
+        offset_from_slot: b.offset_from_slot
+        operation_allowed: b.operation_allowed
+        active: b.active
+        visible: b.visible
+        auto_press: b.auto_press
+        x: b.x
+        y: b.y
+    }
+}
+
+/// Computes the anchor X coordinate for a trigger button (matches `TriggerButton.getAnchorSideX`).
+@budget(max_heap_allocs: 0)
+pub fn trigger_anchor_x(
+    screen: ScreenSnapshot,
+    ref_rel_x: i32,
+    offset_from_slot: bool,
+    reference_left: bool,
+) -> i32 {
+    if offset_from_slot {
+        let base: i32 = screen.left_pos + ref_rel_x
+        if reference_left { base - BUTTON_WIDTH } else { base + 16i32 }
+    } else {
+        if reference_left { screen.left_pos } else { screen.left_pos + screen.image_w }
+    }
+}
+
+/// Recomputes and clamps `(b.x, b.y)` against `screen` bounds.
+@budget(max_heap_allocs: 0)
+pub fn trigger_btn_update_pos(mut b: TriggerBtn, screen: ScreenSnapshot) {
+    let max_x: i32 = if screen.screen_w > BUTTON_WIDTH { screen.screen_w - BUTTON_WIDTH } else { 0i32 }
+    let max_y: i32 = if screen.screen_h > BUTTON_HEIGHT { screen.screen_h - BUTTON_HEIGHT } else { 0i32 }
+    let ax: i32 = trigger_anchor_x(screen, b.ref_rel_x, b.offset_from_slot, b.reference_left)
+    let ry: i32 = if b.ref_rel_y > 0i32 { b.ref_rel_y } else { 0i32 }
+    b.x = clamp_i32(sat_add_i32(ax, b.offset.x), 0i32, max_x)
+    b.y = clamp_i32(sat_add_i32(screen.top_pos + ry, b.offset.y), 0i32, max_y)
+}
+
+/// Returns `true` when `(mx, my)` lies inside `b`'s 13x13 bounds.
+@budget(max_heap_allocs: 0)
+pub fn trigger_btn_contains(b: TriggerBtn, mx: i32, my: i32) -> bool {
+    mx >= b.x && my >= b.y && mx < b.x + BUTTON_WIDTH && my < b.y + BUTTON_HEIGHT
+}
+
+/// Computes the shifted offset for the `visible_index`-th button in a group.
+@budget(max_heap_allocs: 0)
+pub fn shifted_button_offset(
+    base: Vec2i,
+    visible_index: i32,
+    horizontal: bool,
+    justify_top_left: bool,
+) -> Vec2i {
+    let sx: i32 = if horizontal { 1i32 } else { 0i32 }
+    let sy: i32 = if horizontal { 0i32 } else { 1i32 }
+    let step_x: i32 = sx * (BUTTON_WIDTH + BUTTON_SPACING) * visible_index
+    let step_y: i32 = sy * (BUTTON_HEIGHT + BUTTON_SPACING) * visible_index
+    if justify_top_left {
+        vec2i(sat_add_i32(base.x, step_x), sat_add_i32(base.y, step_y))
+    } else {
+        vec2i(sat_sub_i32(base.x, step_x), sat_sub_i32(base.y, step_y))
+    }
+}
+
+/// Both container-side and player-side trigger buttons generated for an open screen.
+pub struct ButtonLayout {
+    /// Container-side buttons (up to 4, including non-visible policy-allowed entries for `ref_slot` lookup).
+    pub container: Vec<TriggerBtn>
+    /// Player-side buttons (up to 4).
+    pub player: Vec<TriggerBtn>
+    /// Primary non-player `container_group` (`0` when none).
+    pub container_group: u16
+}
+
+/// Creates an empty `ButtonLayout`.
+pub fn button_layout_new() -> ButtonLayout {
+    ButtonLayout {
+        container: Vec.new<TriggerBtn>()
+        player: Vec.new<TriggerBtn>()
+        container_group: 0u16
+    }
+}
+
+/// Looks up the reference slot for `op` in `btns`, or `-1` when absent.
+@budget(max_heap_allocs: 0)
+pub fn layout_ref_slot(btns: [TriggerBtn], op: Operation) -> i32 {
+    let i: u64 = 0u64
+    while i < btns.len() {
+        if btns[i].op == op {
+            return btns[i].ref_slot.to_i32()
+        }
+        i += 1u64
+    }
+    -1i32
+}
+
+/// Policy-resolution strings for the currently open container screen.
+pub struct ScreenIdentity {
+    /// `screen.getClass().getName()`.
+    pub screen_class: str
+    /// Lowest reference class for the primary non-player container (`""` when none).
+    pub container_class: str
+    /// Container screen title (`screen.getTitle().getString()`).
+    pub container_title: str
+    /// Player inventory title (`AbstractContainerScreen.playerInventoryTitle.getString()`).
+    pub player_title: str
+}
+
+/// Generates `ButtonLayout` matching upstream `TriggerButtonManager.afterScreenInit`.
+pub fn compute_button_layout(
+    screen: ScreenSnapshot,
+    ident: ScreenIdentity,
+    container_ancestors: [str],
+    slots: [SlotSnapshot],
+    cfg: Config,
+    editor_mode: EditorMode,
+    mut scratch: EngineScratch,
+) -> ButtonLayout {
+    let out: ButtonLayout = button_layout_new()
+    if screen.screen_gen == 0u64 || screen.screen_w <= 0i32 || screen.screen_h <= 0i32 {
+        return out
+    }
+    if (screen.flags & (SCREEN_F_SPECTATOR | SCREEN_F_DISABLE_TWEAKS)) != 0u32 {
+        return out
+    }
+    if is_screen_blacklisted(cfg.screen_class_blacklist.view_of(), ident.screen_class) {
+        return out
+    }
+    // On CreativeModeInventoryScreen, only show buttons on the INVENTORY tab.
+    let is_creative: bool = (screen.flags & SCREEN_F_CREATIVE) != 0u32
+    let inv_tab: bool = (screen.flags & SCREEN_F_CREATIVE_INV_TAB) != 0u32
+    if is_creative && !inv_tab {
+        return out
+    }
+
+    let c_grp: u16 = find_primary_container_group(
+        slots,
+        mut scratch.grp_ids.view_of_mut(),
+        mut scratch.grp_scores.view_of_mut(),
+    )
+    out.container_group = c_grp
+
+    let is_inv_screen: bool = (screen.flags & SCREEN_F_INVENTORY_SCREEN) != 0u32 || is_creative
+    let has_container: bool = !is_inv_screen && c_grp != 0u16 && !ident.container_class.is_empty()
+    let is_ed_c: bool = editor_mode == .Selector || editor_mode == .EditContainer
+    let is_ed_p: bool = editor_mode == .Selector || editor_mode == .EditPlayer
+
+    let no_anc: [str; 0] = []
+    let p_pol_idx: Option<u64> = resolve_class_policy(
+        cfg.class_policies.view_of(),
+        CLS_PLAYER_INVENTORY,
+        no_anc,
+        ident.player_title,
+    )
+    let c_pol_idx: Option<u64> = if has_container {
+        resolve_class_policy(
+            cfg.class_policies.view_of(),
+            ident.container_class,
+            container_ancestors,
+            ident.container_title,
+        )
+    } else {
+        .None
+    }
+
+    let raw_ops: [Operation; 4] = config_button_ops(cfg)
+    let ops: [Operation; 4] = if cfg.justify_buttons_top_left {
+        raw_ops
+    } else {
+        [raw_ops[3u64], raw_ops[2u64], raw_ops[1u64], raw_ops[0u64]]
+    }
+
+    if has_container {
+        let ref_c: i32 = find_reference_slot(
+            screen,
+            slots,
+            false,
+            cfg.anchor_buttons_left,
+            cfg.hotbar_scope,
+            cfg.extra_slot_scope,
+            mut scratch.group_cur.view_of_mut(),
+            mut scratch.group_best.view_of_mut(),
+        )
+        if ref_c >= 0i32 {
+            let rs: SlotSnapshot = slots[ref_c.to_u64()]
+            build_side_buttons(
+                mut out.container,
+                screen,
+                rs,
+                ref_c.to_u16(),
+                false,
+                true,
+                ident.container_class,
+                c_pol_idx,
+                p_pol_idx,
+                is_ed_c,
+                ops,
+                cfg,
+            )
+        }
+    }
+
+    let ref_p: i32 = find_reference_slot(
+        screen,
+        slots,
+        true,
+        cfg.anchor_buttons_left,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.group_best.view_of_mut(),
+    )
+    if ref_p >= 0i32 {
+        let rs: SlotSnapshot = slots[ref_p.to_u64()]
+        build_side_buttons(
+            mut out.player,
+            screen,
+            rs,
+            ref_p.to_u16(),
+            true,
+            has_container,
+            CLS_PLAYER_INVENTORY,
+            p_pol_idx,
+            c_pol_idx,
+            is_ed_p,
+            ops,
+            cfg,
+        )
+    }
+    out
+}
+
+priv fn build_side_buttons(
+    mut dst: Vec<TriggerBtn>,
+    screen: ScreenSnapshot,
+    ref_slot: SlotSnapshot,
+    ref_idx: u16,
+    is_player_inv: bool,
+    has_other: bool,
+    lowest_cls: str,
+    src_pol_idx: Option<u64>,
+    dst_pol_idx: Option<u64>,
+    is_editor: bool,
+    ops: [Operation; 4],
+    cfg: Config,
+) {
+    let vis_count: i32 = 0i32
+    let generated: Vec<TriggerBtn> = Vec.with_capacity<TriggerBtn>(4u64)
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let op: Operation = ops[i]
+        i += 1u64
+        let directional: bool = op_is_directional(op)
+
+        let src_can: bool = true
+        let src_show: bool = false
+        let src_auto: bool = false
+        let src_auto_other: bool = false
+        let base_off: Vec2i = cfg.layout_offset
+        let off_from_slot: bool = true
+        let active_key: str = ""
+
+        if src_pol_idx is .Some(si) {
+            let p: Policy = class_policy_for_op(cfg.class_policies[si], op)
+            src_can = policy_allows_op(p)
+            src_show = policy_shows_button(p)
+            src_auto = cfg.class_policies[si].auto_op == .Some(op)
+            src_auto_other = cfg.class_policies[si].auto_op_other
+            base_off = class_policy_offset(cfg.class_policies[si], cfg.layout_offset)
+            off_from_slot = cfg.class_policies[si].offset_from_slot
+            active_key = class_policy_key(cfg.class_policies[si])
+        }
+
+        let create: bool = is_editor || src_can
+        let add: bool = cfg.show_buttons && (is_editor || src_show)
+        let auto_press: bool = if directional { src_auto && !src_auto_other } else { src_auto }
+
+        if !create {
+            continue
+        }
+        if directional {
+            if !has_other {
+                // On standalone player inventory, directional buttons are hidden outside editor.
+                if !is_editor {
+                    add = false
+                    auto_press = false
+                }
+            } else {
+                let dst_can: bool = true
+                let dst_show: bool = false
+                let dst_auto_in: bool = false
+                if dst_pol_idx is .Some(di) {
+                    let dp: Policy = class_policy_for_op(cfg.class_policies[di], op)
+                    dst_can = policy_allows_op(dp)
+                    dst_show = policy_shows_button(dp)
+                    dst_auto_in = cfg.class_policies[di].auto_op == .Some(op) && cfg.class_policies[di].auto_op_other
+                }
+                create = is_editor || dst_can
+                add = add && (is_editor || dst_show)
+                if !create {
+                    continue
+                }
+                if dst_auto_in {
+                    auto_press = true
+                }
+            }
+        }
+
+        let off: Vec2i = shifted_button_offset(base_off, vis_count, cfg.buttons_horizontal, cfg.justify_buttons_top_left)
+        let btn: TriggerBtn = TriggerBtn {
+            op
+            is_player_inv
+            ref_slot: ref_idx
+            ref_rel_x: ref_slot.x.to_i32() - screen.left_pos
+            ref_rel_y: ref_slot.y.to_i32() - screen.top_pos
+            reference_left: cfg.anchor_buttons_left
+            active_policy_key: move active_key
+            lowest_policy_key: lowest_cls.clone()
+            offset: off
+            offset_from_slot: off_from_slot
+            operation_allowed: src_can
+            active: src_show
+            visible: add
+            auto_press: auto_press && !is_editor
+            x: 0i32
+            y: 0i32
+        }
+        trigger_btn_update_pos(mut btn, screen)
+        if add {
+            vis_count += 1i32
+        }
+        generated.push(move btn)
+    }
+
+    if cfg.justify_buttons_top_left {
+        let k: u64 = 0u64
+        while k < generated.len() {
+            dst.push(trigger_btn_clone(generated[k]))
+            k += 1u64
+        }
+    } else {
+        let k: u64 = generated.len()
+        while k > 0u64 {
+            k -= 1u64
+            dst.push(trigger_btn_clone(generated[k]))
+        }
+    }
+}
+
+/// Interaction returned from rendering/clicking inline trigger buttons.
+@derive(Copy, Eq)
+pub enum TriggerClickEvent {
+    /// No button was clicked.
+    None
+    /// Left-clicked a button: run its operation.
+    Activate {
+        /// `true` for player-side button.
+        is_player_inv: bool
+        /// Operation to execute.
+        op: Operation
+        /// Reference slot index.
+        ref_slot: u16
+    }
+    /// Right-clicked a button: open `EditorScreen` for its side.
+    OpenEditor {
+        /// `true` for `PlayerEditorScreen`, `false` for `ContainerEditorScreen`.
+        is_player_inv: bool
+    }
+}
+
+/// Renders all visible trigger buttons in `layout`, registers HUD exclusion rects for `JEI`,
+/// and draws hover tooltips when `cfg.show_button_tooltips` is enabled.
+pub fn render_trigger_buttons(
+    layout: ButtonLayout,
+    cfg: Config,
+    lbl: Labels,
+) -> TriggerClickEvent needs { marrow.Ui } {
+    let ev: TriggerClickEvent = .None
+    let ev_c: TriggerClickEvent = render_button_group(layout.container.view_of(), "clientsort.btn.c", cfg, lbl, false)
+    if ev_c != .None {
+        ev = ev_c
+    }
+    let ev_p: TriggerClickEvent = render_button_group(layout.player.view_of(), "clientsort.btn.p", cfg, lbl, false)
+    if ev == .None && ev_p != .None {
+        ev = ev_p
+    }
+    ev
+}
+
+priv fn render_button_group(
+    btns: [TriggerBtn],
+    prefix: str,
+    cfg: Config,
+    lbl: Labels,
+    in_editor: bool,
+) -> TriggerClickEvent needs { marrow.Ui } {
+    let out: TriggerClickEvent = .None
+    let has_vis: bool = false
+    let min_x: i32 = 2147483647i32
+    let min_y: i32 = 2147483647i32
+    let max_x: i32 = -2147483648i32
+    let max_y: i32 = -2147483648i32
+
+    let i: u64 = 0u64
+    while i < btns.len() {
+        let b: TriggerBtn = trigger_btn_clone(btns[i])
+        i += 1u64
+        if !b.visible && !in_editor {
+            continue
+        }
+        has_vis = true
+        if b.x < min_x { min_x = b.x }
+        if b.y < min_y { min_y = b.y }
+        if b.x + BUTTON_WIDTH > max_x { max_x = b.x + BUTTON_WIDTH }
+        if b.y + BUTTON_HEIGHT > max_y { max_y = b.y + BUTTON_HEIGHT }
+
+        let r: marrow.Rect = marrow.rect(b.x.to_f32(), b.y.to_f32(), 13.0f32, 13.0f32)
+        let id: str = "$prefix.${op_to_u32(b.op)}"
+        let name: str = label_for_op(lbl, b.op)
+        let inter: marrow.Interaction = marrow.Ui.sense_ex(id, .Button, name, 0.0f32, b.active, true, r)
+        // Clicks are intercepted cleanly in HOOK_SCREEN_MOUSE (keeps MouseHandler.activeButton intact).
+        let _ = draw_trigger_sprite(
+            b.op,
+            b.is_player_inv,
+            b.active,
+            inter.hovered,
+            b.operation_allowed,
+            cfg.dark_mode_buttons,
+            b.x,
+            b.y,
+        )
+        if !in_editor {
+            if inter.right_clicked {
+                out = .OpenEditor { is_player_inv: b.is_player_inv }
+            } else if inter.clicked && b.active && b.operation_allowed {
+                out = .Activate { is_player_inv: b.is_player_inv, op: b.op, ref_slot: b.ref_slot }
+            }
+        }
+        if inter.hovered {
+            if in_editor {
+                let vs: str = if b.active { lbl.ed_enabled.clone() } else { lbl.ed_disabled.clone() }
+                let os: str = if b.operation_allowed { lbl.ed_enabled.clone() } else { lbl.ed_disabled.clone() }
+                let lines: [str; 2] = ["Visibility: $vs", "Operation: $os"]
+                kit_vanilla.mc_tooltip_sdk("clientsort.btn.tip", name, lines)
+            } else if cfg.show_button_tooltips {
+                let empty: [str; 0] = []
+                kit_vanilla.mc_tooltip_sdk("clientsort.btn.tip", name, empty)
+            }
+        }
+    }
+    if has_vis && max_x > min_x && max_y > min_y {
+        // Publish HUD exclusion rect so JEI and other overlays never cover trigger buttons.
+        marrow.Ui.r#region(
+            "$prefix.excl",
+            marrow.rect(min_x.to_f32(), min_y.to_f32(), (max_x - min_x).to_f32(), (max_y - min_y).to_f32()),
+            true,
+        )
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Interactive `SelectorScreen` and `EditorScreen` state + overlay rendering
+// ---------------------------------------------------------------------------
+
+/// Session-only state for `SelectorScreen` and `EditorScreen` (never persisted).
+pub struct EditorState {
+    /// Current editor mode.
+    pub mode: EditorMode
+    /// Previous mode when entering `Selector` from `EditorScreen` (`Reselect`).
+    pub return_mode: EditorMode
+    /// Active confirmation dialog (if any).
+    pub confirm: ConfirmKind
+    /// Editable 4-button set (ordered according to `justifyButtonsTopLeft`).
+    pub buttons: Vec<TriggerBtn>
+    /// Index of the representative button used for dragging/arrow nudging.
+    pub rep_idx: u64
+    /// `true` while dragging `buttons[rep_idx]`.
+    pub dragging: bool
+    /// Anchor mode being edited (`true` = slot edge, `false` = menu edge).
+    pub offset_from_slot: bool
+    /// Automatic operation being edited.
+    pub auto_op: Option<Operation>
+    /// Reversed/other-side direction for `auto_op`.
+    pub auto_op_other: bool
+    /// Sorted, deduplicated container-local ignored slot indices.
+    pub ignored_slots: Vec<i32>
+    /// Active policy key (`""` when unset).
+    pub active_policy_key: str
+    /// Lowest-level class name for the edited inventory.
+    pub lowest_class_name: str
+    /// Title of the edited inventory (used by `Split on Title`).
+    pub inv_title: str
+    /// Backing `container_group` of the edited inventory (`1` = player).
+    pub target_group: u16
+    /// Latched LMB press from `HOOK_SCREEN_MOUSE` for overlay buttons rendered over a vanilla screen.
+    pub pending_click: Option<Vec2i>
+}
+
+/// Creates a closed `EditorState`.
+pub fn editor_state_new() -> EditorState {
+    EditorState {
+        mode: .Closed
+        return_mode: .Closed
+        confirm: .None
+        buttons: Vec.new<TriggerBtn>()
+        rep_idx: 0u64
+        dragging: false
+        offset_from_slot: false
+        auto_op: .None
+        auto_op_other: false
+        ignored_slots: Vec.new<i32>()
+        active_policy_key: ""
+        lowest_class_name: ""
+        inv_title: ""
+        target_group: 0u16
+        pending_click: .None
+    }
+}
+
+/// Closes and clears `EditorState`.
+pub fn editor_close(mut ed: EditorState) {
+    ed.mode = .Closed
+    ed.return_mode = .Closed
+    ed.confirm = .None
+    ed.buttons.clear()
+    ed.rep_idx = 0u64
+    ed.dragging = false
+    ed.ignored_slots.clear()
+    ed.active_policy_key = ""
+    ed.lowest_class_name = ""
+    ed.inv_title = ""
+    ed.target_group = 0u16
+    ed.pending_click = .None
+}
+
+/// Opens `SelectorScreen` over the current container screen.
+pub fn editor_open_selector(mut ed: EditorState, from_mode: EditorMode) {
+    ed.mode = .Selector
+    ed.return_mode = from_mode
+    ed.confirm = .None
+    ed.dragging = false
+}
+
+/// Opens (or reloads, for `Undo Changes`) `ContainerEditorScreen` or `PlayerEditorScreen`.
+pub fn editor_open_group(
+    mut ed: EditorState,
+    is_player_inv: bool,
+    screen: ScreenSnapshot,
+    ident: ScreenIdentity,
+    container_ancestors: [str],
+    slots: [SlotSnapshot],
+    cfg: Config,
+    mut scratch: EngineScratch,
+) -> bool {
+    let mode: EditorMode = if is_player_inv { .EditPlayer } else { .EditContainer }
+    let layout: ButtonLayout = compute_button_layout(screen, ident, container_ancestors, slots, cfg, mode, mut scratch)
+    let src: [TriggerBtn] = if is_player_inv { layout.player.view_of() } else { layout.container.view_of() }
+    if src.len() != 4u64 {
+        return false
+    }
+    ed.buttons.clear()
+    ed.ignored_slots.clear()
+    if cfg.justify_buttons_top_left {
+        let i: u64 = 0u64
+        while i < 4u64 {
+            ed.buttons.push(trigger_btn_clone(src[i]))
+            i += 1u64
+        }
+    } else {
+        let i: u64 = 4u64
+        while i > 0u64 {
+            i -= 1u64
+            ed.buttons.push(trigger_btn_clone(src[i]))
+        }
+    }
+    ed.mode = mode
+    ed.return_mode = .Closed
+    ed.confirm = .None
+    ed.rep_idx = 0u64
+    ed.dragging = false
+    ed.active_policy_key = ed.buttons[0u64].active_policy_key.clone()
+    ed.lowest_class_name = ed.buttons[0u64].lowest_policy_key.clone()
+    ed.inv_title = if is_player_inv { ident.player_title.clone() } else { ident.container_title.clone() }
+    ed.target_group = if is_player_inv { 1u16 } else { layout.container_group }
+    ed.offset_from_slot = ed.buttons[0u64].offset_from_slot
+    ed.auto_op = .None
+    ed.auto_op_other = false
+
+    if !ed.active_policy_key.is_empty() {
+        if find_class_policy_by_key(cfg.class_policies.view_of(), ed.active_policy_key) is .Some(pi) {
+            let k: u64 = 0u64
+            while k < ed.buttons.len() {
+                let p: Policy = class_policy_for_op(cfg.class_policies[pi], ed.buttons[k].op)
+                ed.buttons[k].active = policy_shows_button(p)
+                ed.buttons[k].operation_allowed = policy_allows_op(p)
+                k += 1u64
+            }
+            ed.offset_from_slot = cfg.class_policies[pi].offset_from_slot
+            ed.auto_op = cfg.class_policies[pi].auto_op
+            ed.auto_op_other = cfg.class_policies[pi].auto_op_other
+            let si: u64 = 0u64
+            while si < cfg.class_policies[pi].ignored_slots.len() {
+                sorted_i32_insert(mut ed.ignored_slots, cfg.class_policies[pi].ignored_slots[si])
+                si += 1u64
+            }
+        }
+    }
+    true
+}
+
+/// Builds a `ClassPolicy` from the current `EditorState` keyed by `Operation` (not display index,
+/// fixing upstream's bug when `firstButtonOp..fourthButtonOp` are reordered).
+pub fn editor_build_policy(ed: EditorState, class_name: str, inv_title: Option<str>, default_offset: Vec2i) -> ClassPolicy {
+    let sort_p: Policy = .Keybind
+    let fill_p: Policy = .Keybind
+    let match_p: Policy = .Keybind
+    let xfer_p: Policy = .Keybind
+    let i: u64 = 0u64
+    while i < ed.buttons.len() {
+        let p: Policy = policy_from_flags(ed.buttons[i].operation_allowed, ed.buttons[i].active)
+        match ed.buttons[i].op {
+            .Sort => { sort_p = p },
+            .StackFill => { fill_p = p },
+            .MatchTransfer => { match_p = p },
+            .Transfer => { xfer_p = p },
+        }
+        i += 1u64
+    }
+    let off: Option<Vec2i> = if ed.buttons.is_empty() || ed.buttons[0u64].offset == default_offset {
+        .None
+    } else {
+        .Some(ed.buttons[0u64].offset)
+    }
+    let slots: Vec<i32> = Vec.with_capacity<i32>(ed.ignored_slots.len())
+    i = 0u64
+    while i < ed.ignored_slots.len() {
+        slots.push(ed.ignored_slots[i])
+        i += 1u64
+    }
+    let title_copy: Option<str> = match inv_title {
+        .Some(t) => .Some(t.clone()),
+        .None => .None,
+    }
+    ClassPolicy {
+        class_name: class_name.clone()
+        inv_title: move title_copy
+        button_offset: off
+        offset_from_slot: ed.offset_from_slot
+        sort_policy: sort_p
+        stack_fill_policy: fill_p
+        match_transfer_policy: match_p
+        transfer_policy: xfer_p
+        auto_op: ed.auto_op
+        auto_op_other: ed.auto_op_other
+        ignored_slots: move slots
+    }
+}
+
+/// Saves the edited policy into `cfg.class_policies`.
+pub fn editor_save_to_config(ed: EditorState, mut cfg: Config) {
+    if ed.buttons.len() != 4u64 || ed.lowest_class_name.is_empty() {
+        return
+    }
+    let key: str = if !ed.active_policy_key.is_empty()
+        && find_class_policy_by_key(cfg.class_policies.view_of(), ed.active_policy_key).is_some()
+    {
+        ed.active_policy_key.clone()
+    } else {
+        ed.lowest_class_name.clone()
+    }
+    let (cls, title): (str, Option<str>) = policy_parse_key(key)
+    let cp: ClassPolicy = editor_build_policy(ed, cls, title, cfg.layout_offset)
+    upsert_class_policy(mut cfg.class_policies, move cp)
+}
+
+/// Shifts all editable buttons by `delta` and updates their clamped screen coordinates.
+pub fn editor_nudge(mut ed: EditorState, screen: ScreenSnapshot, delta: Vec2i) {
+    if ed.buttons.is_empty() || (delta.x == 0i32 && delta.y == 0i32) {
+        return
+    }
+    let i: u64 = 0u64
+    while i < ed.buttons.len() {
+        ed.buttons[i].offset = vec2i_add(ed.buttons[i].offset, delta)
+        trigger_btn_update_pos(mut ed.buttons[i], screen)
+        i += 1u64
+    }
+}
+
+/// Handles an arrow key or `Escape` inside `EditorScreen`; returns `true` when consumed.
+pub fn editor_handle_key(mut ed: EditorState, screen: ScreenSnapshot, key: u32, shift: bool) -> bool {
+    if ed.mode == .Closed {
+        return false
+    }
+    if key == marrow.KEY_ESCAPE {
+        if ed.confirm != .None {
+            ed.confirm = .None
+            return true
+        }
+        if ed.mode == .Selector && (ed.return_mode == .EditContainer || ed.return_mode == .EditPlayer) {
+            ed.mode = ed.return_mode
+            ed.return_mode = .Closed
+        } else {
+            editor_close(mut ed)
+        }
+        return true
+    }
+    if ed.confirm != .None || ed.mode == .Selector {
+        return true
+    }
+    let dist: i32 = if shift { 6i32 } else { 1i32 }
+    if key == marrow.KEY_LEFT {
+        editor_nudge(mut ed, screen, vec2i(0i32 - dist, 0i32))
+        true
+    } else if key == marrow.KEY_RIGHT {
+        editor_nudge(mut ed, screen, vec2i(dist, 0i32))
+        true
+    } else if key == marrow.KEY_UP {
+        editor_nudge(mut ed, screen, vec2i(0i32, 0i32 - dist))
+        true
+    } else if key == marrow.KEY_DOWN {
+        editor_nudge(mut ed, screen, vec2i(0i32, dist))
+        true
+    } else {
+        true
+    }
+}
+
+/// Handles a mouse press on the editable trigger buttons or underlay slots (outside the left control rail).
+pub fn editor_handle_canvas_click(
+    mut ed: EditorState,
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    mx: i32,
+    my: i32,
+    button: i32,
+    shift: bool,
+) -> bool {
+    if ed.mode != .EditContainer && ed.mode != .EditPlayer {
+        return false
+    }
+    if ed.confirm != .None {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < ed.buttons.len() {
+        if trigger_btn_contains(ed.buttons[i], mx, my) {
+            if button == MOUSE_RIGHT {
+                if shift {
+                    ed.buttons[i].operation_allowed = !ed.buttons[i].operation_allowed
+                } else {
+                    ed.buttons[i].active = !ed.buttons[i].active
+                }
+            } else if button == MOUSE_LEFT {
+                ed.rep_idx = i
+                ed.dragging = true
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if button == MOUSE_LEFT {
+        let hs: i32 = screen.hovered_slot
+        if hs >= 0i32 && hs.to_u64() < slots.len() {
+            let s: SlotSnapshot = slots[hs.to_u64()]
+            if slot_belongs_to_editor(ed, s) {
+                sorted_i32_toggle(mut ed.ignored_slots, s.container_slot.to_i32())
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Handles a mouse drag while `ed.dragging` is `true`, moving all 4 buttons together.
+pub fn editor_handle_drag(mut ed: EditorState, screen: ScreenSnapshot, mx: i32, my: i32) -> bool {
+    if !ed.dragging || ed.rep_idx >= ed.buttons.len() {
+        return false
+    }
+    let max_x: i32 = if screen.screen_w > BUTTON_WIDTH { screen.screen_w - BUTTON_WIDTH } else { 0i32 }
+    let max_y: i32 = if screen.screen_h > BUTTON_HEIGHT { screen.screen_h - BUTTON_HEIGHT } else { 0i32 }
+    let new_x: i32 = clamp_i32(mx - BUTTON_HALF_WIDTH, 0i32, max_x)
+    let new_y: i32 = clamp_i32(my - BUTTON_HALF_HEIGHT, 0i32, max_y)
+    let rep: TriggerBtn = trigger_btn_clone(ed.buttons[ed.rep_idx])
+    let ax: i32 = trigger_anchor_x(screen, rep.ref_rel_x, rep.offset_from_slot, rep.reference_left)
+    let ry: i32 = clamp_i32(rep.ref_rel_y, 0i32, screen.screen_h)
+    let next_off: Vec2i = vec2i(new_x - ax, new_y - (screen.top_pos + ry))
+    let diff: Vec2i = vec2i_sub(next_off, rep.offset)
+    editor_nudge(mut ed, screen, diff)
+    true
+}
+
+/// Ends an active button drag.
+@budget(max_heap_allocs: 0)
+pub fn editor_handle_release(mut ed: EditorState) {
+    ed.dragging = false
+}
+
+/// Result of rendering one frame of `SelectorScreen` or `EditorScreen`.
+@derive(Copy, Eq)
+pub struct EditorRenderResult {
+    /// `true` when `cfg` was modified and must be persisted.
+    pub config_changed: bool
+    /// `true` when the player clicked `Open Config`.
+    pub open_config: bool
+    /// `true` when the editor should reload from `cfg` (e.g. `Undo Changes` or after split).
+    pub reload_group: bool
+    /// `true` when `SelectorScreen` picked a group (`pick_player` selects which side).
+    pub pick_group: bool
+    /// Side selected when `pick_group` is `true`.
+    pub pick_player: bool
+}
+
+/// Renders `SelectorScreen` overlay above the open container screen.
+pub fn render_selector_overlay(
+    mut ed: EditorState,
+    layout: ButtonLayout,
+    mut cfg: Config,
+    lbl: Labels,
+    screen_w: i32,
+    screen_h: i32,
+) -> EditorRenderResult needs { marrow.Ui } {
+    let res: EditorRenderResult = EditorRenderResult {
+        config_changed: false
+        open_config: false
+        reload_group: false
+        pick_group: false
+        pick_player: false
+    }
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+    draw_solid_rect(0i32, 0i32, screen_w, screen_h, RGBA_SELECTOR_DIM)
+
+    let tw: f32 = marrow.Ui.measure_text(lbl.title_selector, 0u8, 1.0f32, 0u8)
+    let tx: f32 = std.f32.floor((screen_w.to_f32() - tw) * 0.5f32)
+    kit_vanilla.mc_label_styled_sdk("clientsort.sel.title", lbl.title_selector, tx, 6.0f32, 1.0f32, RGBA_WHITE, true)
+
+    if cfg.show_buttons {
+        let _ = render_button_group(layout.container.view_of(), "clientsort.sel.c", cfg, lbl, true)
+        let _ = render_button_group(layout.player.view_of(), "clientsort.sel.p", cfg, lbl, true)
+    }
+
+    let pc: Option<Vec2i> = ed.pending_click
+    ed.pending_click = .None
+    let cy: f32 = (screen_h - 24i32).to_f32()
+    let r_tog: marrow.Rect = marrow.rect((screen_w / 2i32 - 125i32).to_f32(), cy, 120.0f32, 20.0f32)
+    let opts: [str; 2] = [lbl.ed_disabled.clone(), lbl.ed_enabled.clone()]
+    let cur: u32 = if cfg.show_buttons { 1u32 } else { 0u32 }
+    let next: u32 = kit_vanilla.mc_cycle_button_sdk(th, "clientsort.sel.toggle", lbl.ed_buttons, opts, cur, r_tog)
+    if next != cur || rect_hits_opt(r_tog, pc) {
+        cfg.show_buttons = !cfg.show_buttons
+        res.config_changed = true
+    }
+    if ed_button(th, "clientsort.sel.back", "Back", true, marrow.rect((screen_w / 2i32 + 5i32).to_f32(), cy, 120.0f32, 20.0f32), pc) {
+        if cfg.show_buttons && (ed.return_mode == .EditContainer || ed.return_mode == .EditPlayer) {
+            ed.mode = ed.return_mode
+            ed.return_mode = .Closed
+        } else {
+            editor_close(mut ed)
+        }
+    }
+    res
+}
+
+/// Renders `EditorScreen` overlay (all 14 upstream left-rail controls, ignored-slot `X` marks,
+/// origin trace lines, 4 bottom info lines, and confirmation modal).
+pub fn render_editor_overlay(
+    mut ed: EditorState,
+    screen: ScreenSnapshot,
+    ident: ScreenIdentity,
+    slots: [SlotSnapshot],
+    mut cfg: Config,
+    lbl: Labels,
+) -> EditorRenderResult needs { marrow.Ui } {
+    let res: EditorRenderResult = EditorRenderResult {
+        config_changed: false
+        open_config: false
+        reload_group: false
+        pick_group: false
+        pick_player: false
+    }
+    let sw: i32 = screen.screen_w
+    let sh: i32 = screen.screen_h
+    if sw < 120i32 || sh < 120i32 {
+        return res
+    }
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+    draw_solid_rect(0i32, 0i32, sw, sh, RGBA_EDITOR_DIM)
+
+    let tw: f32 = marrow.Ui.measure_text(lbl.title_editor, 0u8, 1.0f32, 0u8)
+    let tx: f32 = std.f32.floor((sw.to_f32() - tw) * 0.5f32)
+    kit_vanilla.mc_label_styled_sdk("clientsort.ed.title", lbl.title_editor, tx, 4.0f32, 1.0f32, RGBA_WHITE, true)
+
+    // Ignored-slot red X indicators.
+    let si: u64 = 0u64
+    while si < slots.len() {
+        let s: SlotSnapshot = slots[si]
+        if slot_belongs_to_editor(ed, s) && sorted_i32_contains(ed.ignored_slots.view_of(), s.container_slot.to_i32()) {
+            draw_ignored_slot_mark(s.x.to_i32() + 1i32, s.y.to_i32() + 1i32)
+        }
+        si += 1u64
+    }
+
+    // Origin trace lines + editable buttons.
+    if !ed.buttons.is_empty() {
+        let bi: u64 = 0u64
+        while bi < ed.buttons.len() {
+            trigger_btn_update_pos(mut ed.buttons[bi], screen)
+            bi += 1u64
+        }
+        let b0: TriggerBtn = trigger_btn_clone(ed.buttons[0u64])
+        let ox: i32 = b0.x - b0.offset.x
+        let oy: i32 = b0.y - b0.offset.y
+        let hx: i32 = if ox < b0.x { ox } else { b0.x }
+        let hw: i32 = (if ox < b0.x { b0.x - ox } else { ox - b0.x }) + 1i32
+        draw_solid_rect(hx, b0.y, hw, 1i32, RGBA_TRACE)
+        let vy: i32 = if oy < b0.y { oy } else { b0.y }
+        let vh: i32 = (if oy < b0.y { b0.y - oy } else { oy - b0.y }) + 1i32
+        draw_solid_rect(ox, vy, 1i32, vh, RGBA_TRACE)
+
+        let _ = render_button_group(ed.buttons.view_of(), "clientsort.ed.btn", cfg, lbl, true)
+
+        // 4 bottom info lines.
+        let lh: i32 = 10i32
+        let pk: str = if ed.active_policy_key.is_empty() { lbl.ed_unset.clone() } else { ed.active_policy_key.clone() }
+        kit_vanilla.mc_label_styled_sdk("clientsort.ed.info.0", "Offset: (${b0.offset.x}, ${b0.offset.y})", 110.0f32, (sh - lh * 4i32).to_f32(), 1.0f32, RGBA_WHITE, true)
+        kit_vanilla.mc_label_styled_sdk("clientsort.ed.info.1", "Policy Key: $pk", 110.0f32, (sh - lh * 3i32).to_f32(), 1.0f32, RGBA_WHITE, true)
+        kit_vanilla.mc_label_styled_sdk("clientsort.ed.info.2", "Active Menu: ${ed.lowest_class_name}", 110.0f32, (sh - lh * 2i32).to_f32(), 1.0f32, RGBA_WHITE, true)
+        kit_vanilla.mc_label_styled_sdk("clientsort.ed.info.3", "Screen: ${ident.screen_class}", 110.0f32, (sh - lh).to_f32(), 1.0f32, RGBA_WHITE, true)
+    }
+
+    // 14-row left control rail (compactly clamped to fit 360px+ viewports cleanly).
+    let pc: Option<Vec2i> = ed.pending_click
+    ed.pending_click = .None
+    let modal: bool = ed.confirm != .None
+    let bw: f32 = 104.0f32
+    let bh_i: i32 = if sh >= 300i32 { 19i32 } else { 15i32 }
+    let step_i: i32 = bh_i + 1i32
+    let bh: f32 = bh_i.to_f32()
+    let x: f32 = 2.0f32
+    let y: i32 = sh - step_i * 14i32 - 2i32
+    if y < 16i32 { y = 16i32 }
+
+    let r_inst: marrow.Rect = marrow.rect(x, y.to_f32(), bw, bh)
+    let _ = kit_vanilla.mc_button_sdk(th, "clientsort.ed.instructions", lbl.ed_instructions, false, r_inst)
+    y += step_i
+
+    let has_key: bool = !ed.active_policy_key.is_empty()
+    if ed_button(th, "clientsort.ed.copy_key", lbl.ed_copy_key, has_key && !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        let _ = marrow.Ui.set_clipboard(ed.active_policy_key)
+    }
+    y += step_i
+
+    let (cur_cls, _cur_t): (str, Option<str>) = policy_parse_key(ed.active_policy_key)
+    let can_split_cls: bool = has_key && cur_cls != ed.lowest_class_name
+    if ed_button(th, "clientsort.ed.split_class", lbl.ed_split_class, can_split_cls && !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        ed.confirm = .SplitPolicyClass
+    }
+    y += step_i
+
+    let can_split_title: bool = has_key && !policy_key_has_title(ed.active_policy_key) && !ed.inv_title.is_empty()
+    if ed_button(th, "clientsort.ed.split_title", lbl.ed_split_title, can_split_title && !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        ed.confirm = .SplitPolicyTitle
+    }
+    y += step_i
+
+    let off_lbl: str = if ed.offset_from_slot { "${lbl.ed_offset}: ${lbl.ed_slot}" } else { "${lbl.ed_offset}: ${lbl.ed_edge}" }
+    if ed_button(th, "clientsort.ed.offset_type", off_lbl, !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        ed.offset_from_slot = !ed.offset_from_slot
+        let k: u64 = 0u64
+        while k < ed.buttons.len() {
+            ed.buttons[k].offset_from_slot = ed.offset_from_slot
+            trigger_btn_update_pos(mut ed.buttons[k], screen)
+            k += 1u64
+        }
+    }
+    y += step_i
+
+    if ed_button(th, "clientsort.ed.move_default", lbl.ed_move_default, !modal && !ed.buttons.is_empty(), marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        let diff: Vec2i = vec2i_sub(cfg.layout_offset, ed.buttons[0u64].offset)
+        editor_nudge(mut ed, screen, diff)
+    }
+    y += step_i
+
+    if ed_button(th, "clientsort.ed.save_default", lbl.ed_save_default, !modal && !ed.buttons.is_empty(), marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        ed.confirm = .SaveAsDefault
+    }
+    y += step_i
+
+    let auto_val: str = match ed.auto_op {
+        .None => lbl.ed_auto_none.clone(),
+        .Some(op) => label_for_op(lbl, op),
+    }
+    if ed_button(th, "clientsort.ed.auto_op", "${lbl.ed_auto}: $auto_val", !modal, marrow.rect(x, y.to_f32(), bw - 14.0f32, bh), pc) {
+        let cur_a: u32 = match ed.auto_op { .None => 0u32, .Some(op) => op_to_u32(op) + 1u32 }
+        let nxt_a: u32 = (cur_a + 1u32) % 5u32
+        ed.auto_op = if nxt_a == 0u32 { .None } else { op_from_u32(nxt_a - 1u32) }
+    }
+    let dir_lbl: str = if ed.auto_op_other { "1" } else { "0" }
+    if ed_button(th, "clientsort.ed.auto_dir", dir_lbl, !modal, marrow.rect(x + bw - 14.0f32, y.to_f32(), 14.0f32, bh), pc) {
+        ed.auto_op_other = !ed.auto_op_other
+    }
+    y += step_i
+
+    if ed_button(th, "clientsort.ed.toggle_vis", lbl.ed_toggle_vis, !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        let any_on: bool = false
+        let k: u64 = 0u64
+        while k < ed.buttons.len() {
+            if ed.buttons[k].active { any_on = true }
+            k += 1u64
+        }
+        k = 0u64
+        while k < ed.buttons.len() {
+            ed.buttons[k].active = !any_on
+            k += 1u64
+        }
+    }
+    y += step_i
+
+    if ed_button(th, "clientsort.ed.toggle_ignore", lbl.ed_toggle_ignore, !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        if ed.ignored_slots.is_empty() {
+            let k: u64 = 0u64
+            while k < slots.len() {
+                if slot_belongs_to_editor(ed, slots[k]) {
+                    sorted_i32_insert(mut ed.ignored_slots, slots[k].container_slot.to_i32())
+                }
+                k += 1u64
+            }
+        } else {
+            ed.ignored_slots.clear()
+        }
+    }
+    y += step_i
+
+    if ed_button(th, "clientsort.ed.undo", lbl.ed_undo, !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        res.reload_group = true
+    }
+    y += step_i
+
+    if ed_button(th, "clientsort.ed.reselect", lbl.ed_reselect, !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        let prev: EditorMode = ed.mode
+        editor_open_selector(mut ed, prev)
+    }
+    y += step_i
+
+    if ed_button(th, "clientsort.ed.open_config", lbl.ed_open_config, !modal, marrow.rect(x, y.to_f32(), bw, bh), pc) {
+        editor_close(mut ed)
+        res.open_config = true
+    }
+    y += step_i
+
+    let half: f32 = 52.0f32
+    if ed_button(th, "clientsort.ed.cancel", "Cancel", !modal, marrow.rect(x, y.to_f32(), half, bh), pc) {
+        editor_close(mut ed)
+    }
+    if ed_button(th, "clientsort.ed.done", "Done", !modal, marrow.rect(x + half, y.to_f32(), bw - half, bh), pc) {
+        editor_save_to_config(ed, mut cfg)
+        res.config_changed = true
+        editor_close(mut ed)
+    }
+
+    if !modal && marrow.Ui.hit_test(r_inst) {
+        let lines: [str; 5] = [
+            "Drag buttons or use arrow keys to move.",
+            "Hold Shift with arrows to move 6 px.",
+            "Right-click a button to show or hide it.",
+            "Shift + right-click to enable/disable op.",
+            "Left-click a slot to ignore or unignore it.",
+        ]
+        kit_vanilla.mc_tooltip_sdk("clientsort.ed.inst_tip", lbl.ed_instructions, lines)
+    }
+
+    if ed.confirm != .None {
+        marrow.Ui.push_layer(.Popover)
+        draw_solid_rect(0i32, 0i32, sw, sh, 0x00000099u32)
+        let pw: i32 = 260i32
+        let ph: i32 = 86i32
+        let px: i32 = (sw - pw) / 2i32
+        let py: i32 = (sh - ph) / 2i32
+        let ctitle: str = match ed.confirm {
+            .SaveAsDefault => "Save Position as Default?",
+            .SplitPolicyClass => "Split Policy on Class?",
+            .SplitPolicyTitle => "Split Policy on Title?",
+            .None => "",
+        }
+        let cbody: str = match ed.confirm {
+            .SaveAsDefault => "Use this offset for policies without one.",
+            .SplitPolicyClass => "Create a separate policy for this class.",
+            .SplitPolicyTitle => "Create a separate policy for this title.",
+            .None => "",
+        }
+        kit_vanilla.container_panel_sdk(th, "clientsort.ed.confirm", ctitle, marrow.rect(px.to_f32(), py.to_f32(), pw.to_f32(), ph.to_f32()))
+        kit_vanilla.mc_label_styled_sdk("clientsort.ed.confirm.body", cbody, (px + 10i32).to_f32(), (py + 30i32).to_f32(), 1.0f32, 0xDDDDDDFFu32, true)
+        if ed_button(th, "clientsort.ed.confirm.yes", "Confirm", true, marrow.rect((px + 16i32).to_f32(), (py + 54i32).to_f32(), 108.0f32, 20.0f32), pc) {
+            match ed.confirm {
+                .SaveAsDefault => {
+                    if !ed.buttons.is_empty() {
+                        cfg.layout_offset = ed.buttons[0u64].offset
+                        res.config_changed = true
+                        res.reload_group = true
+                    }
+                },
+                .SplitPolicyClass => {
+                    let cp: ClassPolicy = editor_build_policy(ed, ed.lowest_class_name, .None, cfg.layout_offset)
+                    upsert_class_policy(mut cfg.class_policies, move cp)
+                    res.config_changed = true
+                    res.reload_group = true
+                },
+                .SplitPolicyTitle => {
+                    if !ed.active_policy_key.is_empty() && !policy_key_has_title(ed.active_policy_key) {
+                        let cp: ClassPolicy = editor_build_policy(ed, ed.active_policy_key, .Some(ed.inv_title.clone()), cfg.layout_offset)
+                        upsert_class_policy(mut cfg.class_policies, move cp)
+                        res.config_changed = true
+                        res.reload_group = true
+                    }
+                },
+                .None => {},
+            }
+            ed.confirm = .None
+        }
+        if ed_button(th, "clientsort.ed.confirm.no", "Cancel", true, marrow.rect((px + 136i32).to_f32(), (py + 54i32).to_f32(), 108.0f32, 20.0f32), pc) {
+            ed.confirm = .None
+        }
+        marrow.Ui.pop_layer()
+    }
+    res
+}
+
+/// Renders the non-persistent debug slot overlay (ignored `X`, menu/container slot ID, scope ordinal).
+pub fn render_debug_overlay(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    cfg: Config,
+    shift_down: bool,
+) needs { marrow.Ui } {
+    let i: u64 = 0u64
+    while i < slots.len() {
+        let s: SlotSnapshot = slots[i]
+        let sx: i32 = s.x.to_i32()
+        let sy: i32 = s.y.to_i32()
+        if (s.flags & (SLOT_F_POLICY_IGNORED | SLOT_F_IGNORED)) != 0u32 {
+            draw_ignored_slot_mark(sx, sy)
+        }
+        let id_num: u16 = if shift_down { s.container_slot } else { s.menu_index }
+        let sc: u32 = scope_ordinal(slot_scope(screen, s, cfg.hotbar_scope, cfg.extra_slot_scope))
+        marrow.Ui.glyph_run("", "$id_num", sx.to_f32(), (sy + 10i32).to_f32(), 0u8, 0.7f32, RGBA_WHITE, marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_NO_NODE)
+        marrow.Ui.glyph_run("", "$sc", (sx + 11i32).to_f32(), (sy + 10i32).to_f32(), 0u8, 0.7f32, 0x55FFFFFFu32, marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_NO_NODE)
+        i += 1u64
+    }
+}
+
+/// Renders the sharp-cornered centered warning overlay message (for server-op errors).
+pub fn render_overlay_message(msg: OverlayMessage, lbl: Labels, screen_w: i32, screen_h: i32) needs { marrow.Ui } {
+    if !msg.active || msg.text.is_empty() || screen_w <= 64i32 || screen_h <= 64i32 {
+        return
+    }
+    marrow.Ui.push_layer(.Popover)
+    let w1: f32 = marrow.Ui.measure_text(lbl.name, 0u8, 1.0f32, 0u8)
+    let w2: f32 = marrow.Ui.measure_text(msg.text, 0u8, 1.0f32, 0u8)
+    let w3: f32 = marrow.Ui.measure_text(lbl.msg_check_logs, 0u8, 1.0f32, 0u8)
+    let max_w: f32 = if w1 > w2 { w1 } else { w2 }
+    if w3 > max_w { max_w = w3 }
+    let pw: i32 = clamp_i32(std.f32.floor(max_w).to_i32() + 16i32, 120i32, screen_w - 16i32)
+    let ph: i32 = 42i32
+    let px: i32 = (screen_w - pw) / 2i32
+    let py: i32 = (screen_h - ph) / 2i32
+    draw_solid_rect(px, py, pw, ph, RGBA_OVERLAY_BG)
+    draw_frame_1px(px, py, pw, ph, RGBA_OVERLAY_BORDER)
+    kit_vanilla.mc_label_styled_sdk("clientsort.msg.0", lbl.name, std.f32.floor((screen_w.to_f32() - w1) * 0.5f32), (py + 6i32).to_f32(), 1.0f32, 0xFF5555FFu32, true)
+    kit_vanilla.mc_label_styled_sdk("clientsort.msg.1", msg.text, std.f32.floor((screen_w.to_f32() - w2) * 0.5f32), (py + 17i32).to_f32(), 1.0f32, RGBA_WHITE, true)
+    kit_vanilla.mc_label_styled_sdk("clientsort.msg.2", lbl.msg_check_logs, std.f32.floor((screen_w.to_f32() - w3) * 0.5f32), (py + 28i32).to_f32(), 1.0f32, 0xAAAAAAFFu32, true)
+    marrow.Ui.pop_layer()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rect_hits_opt(r: marrow.Rect, pt: Option<Vec2i>) -> bool {
+    let .Some(p) = pt else { return false }
+    let px: f32 = p.x.to_f32()
+    let py: f32 = p.y.to_f32()
+    px >= r.x && py >= r.y && px < r.x + r.w && py < r.y + r.h
+}
+
+priv fn ed_button(
+    th: kit_vanilla.VanillaTheme,
+    id: str,
+    label: str,
+    enabled: bool,
+    r: marrow.Rect,
+    pc: Option<Vec2i>,
+) -> bool needs { marrow.Ui } {
+    let clicked: bool = kit_vanilla.mc_button_sdk(th, id, label, enabled, r)
+    clicked || (enabled && rect_hits_opt(r, pc))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn slot_belongs_to_editor(ed: EditorState, s: SlotSnapshot) -> bool {
+    if ed.mode == .EditPlayer {
+        (s.flags & SLOT_F_PLAYER_INV) != 0u32
+    } else if ed.mode == .EditContainer {
+        (s.flags & SLOT_F_PLAYER_INV) == 0u32 && s.container_group != 0u16 && s.container_group == ed.target_group
+    } else {
+        false
+    }
+}

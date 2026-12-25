@@ -1,0 +1,1787 @@
+namespace clientsort
+
+// Zero-allocation inventory scoping, survival/creative/server operation planners,
+// rate-limited `InteractionQueue`, `SoundTracker`, `AutoOpScheduler`,
+// `OverlayMessage`, and keybind conflict resolution.
+
+/// Pre-allocated scratch buffers owned by `LiveState` so all planning and sorting
+/// runs with `@budget(max_heap_allocs: 0)` and tiny stack frames.
+pub struct EngineScratch {
+    /// Simulated origin-scope slots/stacks.
+    pub origin: Vec<SlotSnapshot>
+    /// Simulated destination-scope slots/stacks.
+    pub other: Vec<SlotSnapshot>
+    /// Filtered matching origin-scope indices for `MatchTransfer`.
+    pub matched: Vec<u16>
+    /// Temporary group indices during `find_largest_group` / `find_group_for_slot`.
+    pub group_cur: Vec<u16>
+    /// Best group indices during `find_largest_group`.
+    pub group_best: Vec<u16>
+    /// Computed sort permutation (`out_key[dst] = src`).
+    pub sort_key: Vec<u16>
+    /// Inverted permutation (`src_to_dst[src] = dst`).
+    pub src_to_dst: Vec<u16>
+    /// Merge-sort scratch array.
+    pub merge_tmp: Vec<u16>
+    /// Per-slot item total counts for `SortOrder.Quantity`.
+    pub totals: Vec<u64>
+    /// Per-slot cycle-sort completion flags.
+    pub done: Vec<bool>
+    /// Per-slot initial-empty flags (before cycle-sort pickups).
+    pub orig_empty: Vec<bool>
+    /// Per-slot live-empty flags (updated during cycle-sort simulation).
+    pub cur_empty: Vec<bool>
+    /// Staged click batch for one source slot (committed only when >= 1 dst matched).
+    pub stage_clicks: Vec<ClickAction>
+    /// Output click plan buffer.
+    pub plan_clicks: Vec<ClickAction>
+    /// Output creative set-slot plan buffer.
+    pub plan_creative: Vec<CreativeSetAction>
+    /// Output server `slotMapping` buffer (`2 * MAX_SLOTS`).
+    pub server_mapping: Vec<i32>
+    /// Output server `srcSlotIds` buffer.
+    pub server_src: Vec<i32>
+    /// Output server `dstSlotIds` buffer.
+    pub server_dst: Vec<i32>
+    /// Container-group score scratch (group IDs).
+    pub grp_ids: Vec<u16>
+    /// Container-group score scratch (slot counts).
+    pub grp_scores: Vec<u16>
+}
+
+/// Returns a zero-allocation placeholder `EngineScratch` for `std.mem.replace`.
+@budget(max_heap_allocs: 0)
+pub fn engine_scratch_placeholder() -> EngineScratch {
+    EngineScratch {
+        origin: Vec.new<SlotSnapshot>()
+        other: Vec.new<SlotSnapshot>()
+        matched: Vec.new<u16>()
+        group_cur: Vec.new<u16>()
+        group_best: Vec.new<u16>()
+        sort_key: Vec.new<u16>()
+        src_to_dst: Vec.new<u16>()
+        merge_tmp: Vec.new<u16>()
+        totals: Vec.new<u64>()
+        done: Vec.new<bool>()
+        orig_empty: Vec.new<bool>()
+        cur_empty: Vec.new<bool>()
+        stage_clicks: Vec.new<ClickAction>()
+        plan_clicks: Vec.new<ClickAction>()
+        plan_creative: Vec.new<CreativeSetAction>()
+        server_mapping: Vec.new<i32>()
+        server_src: Vec.new<i32>()
+        server_dst: Vec.new<i32>()
+        grp_ids: Vec.new<u16>()
+        grp_scores: Vec.new<u16>()
+    }
+}
+
+/// Allocates a fresh `EngineScratch` sized for `MAX_SLOTS`.
+pub fn engine_scratch_new() -> EngineScratch {
+    EngineScratch {
+        origin: Vec.filled<SlotSnapshot>(MAX_SLOTS, slot_snapshot_empty())
+        other: Vec.filled<SlotSnapshot>(MAX_SLOTS, slot_snapshot_empty())
+        matched: Vec.filled<u16>(MAX_SLOTS, 0u16)
+        group_cur: Vec.filled<u16>(MAX_SLOTS, 0u16)
+        group_best: Vec.filled<u16>(MAX_SLOTS, 0u16)
+        sort_key: Vec.filled<u16>(MAX_SLOTS, 0u16)
+        src_to_dst: Vec.filled<u16>(MAX_SLOTS, 0u16)
+        merge_tmp: Vec.filled<u16>(MAX_SLOTS, 0u16)
+        totals: Vec.filled<u64>(MAX_SLOTS, 0u64)
+        done: Vec.filled<bool>(MAX_SLOTS, false)
+        orig_empty: Vec.filled<bool>(MAX_SLOTS, false)
+        cur_empty: Vec.filled<bool>(MAX_SLOTS, false)
+        stage_clicks: Vec.filled<ClickAction>(MAX_SLOTS + 4u64, click_action_empty())
+        plan_clicks: Vec.filled<ClickAction>(MAX_QUEUED_CLICKS, click_action_empty())
+        plan_creative: Vec.filled<CreativeSetAction>(MAX_SLOTS * 2u64, creative_set_action_empty())
+        server_mapping: Vec.filled<i32>(MAX_SLOTS * 2u64, 0i32)
+        server_src: Vec.filled<i32>(MAX_SLOTS, 0i32)
+        server_dst: Vec.filled<i32>(MAX_SLOTS, 0i32)
+        grp_ids: Vec.filled<u16>(MAX_SLOTS, 0u16)
+        grp_scores: Vec.filled<u16>(MAX_SLOTS, 0u16)
+    }
+}
+
+/// Summary returned by a survival click planner.
+@derive(Copy, Eq)
+pub struct PlanResult {
+    /// Number of valid `ClickAction` entries written to `scratch.plan_clicks[0..click_count]`.
+    pub click_count: u64
+    /// Estimated sound count for `SoundTracker.reset_for_count`.
+    pub estimated_sounds: i32
+    /// `true` when planning completed cleanly (even if `click_count == 0` because already sorted).
+    pub ok: bool
+    /// `true` when a plan was aborted due to non-empty cursor, buffer overflow, or incompatible slot cap.
+    pub aborted: bool
+}
+
+/// One queued follow-up client operation (when another client-side op is already draining).
+@derive(Copy, Eq)
+pub struct QueuedOp {
+    /// Operation to run once the active click queue finishes.
+    pub op: Operation
+    /// Origin slot index in `menu.slots`.
+    pub origin_slot: u16
+    /// Opposite-scope reference slot index (`0xFFFF` when none).
+    pub other_slot: u16
+    /// Sort order (used when `op == .Sort`).
+    pub sort_order: SortOrder
+    /// Screen generation this request belongs to.
+    pub screen_gen: u64
+    /// Container ID this request belongs to.
+    pub container_id: i32
+}
+
+/// Returns an empty `QueuedOp`.
+@budget(max_heap_allocs: 0)
+pub fn queued_op_empty() -> QueuedOp {
+    QueuedOp {
+        op: .Sort
+        origin_slot: 0u16
+        other_slot: 0xFFFFu16
+        sort_order: .None
+        screen_gen: 0u64
+        container_id: 0i32
+    }
+}
+
+/// Rate-limited FIFO queue of client-side `ClickAction`s matching upstream `InteractionManager`
+/// plus the 2-slot `clientOpQueue` and `operatingClient` guard.
+pub struct InteractionQueue {
+    /// Ring buffer of pending clicks.
+    pub ring: Vec<ClickAction>
+    /// Ring read index.
+    pub head: u64
+    /// Number of unread clicks in `ring`.
+    pub len: u64
+    /// `true` while a client-side operation is executing (blocks outside-slot throws).
+    pub operating: bool
+    /// `screen_gen` of the screen the active operation targets.
+    pub screen_gen: u64
+    /// `container_id` of the menu the active operation targets.
+    pub container_id: i32
+    /// Monotonic timestamp (ms) when the next click may be dispatched.
+    pub next_send_ms: u64
+    /// Pending follow-up operations (capacity `MAX_QUEUED_OPS = 2`).
+    pub pending_ops: [QueuedOp; 2]
+    /// Number of queued follow-up operations (`0..=2`).
+    pub pending_op_len: u64
+}
+
+/// Returns a zero-allocation placeholder `InteractionQueue` for `std.mem.replace`.
+@budget(max_heap_allocs: 0)
+pub fn interaction_queue_placeholder() -> InteractionQueue {
+    InteractionQueue {
+        ring: Vec.new<ClickAction>()
+        head: 0u64
+        len: 0u64
+        operating: false
+        screen_gen: 0u64
+        container_id: 0i32
+        next_send_ms: 0u64
+        pending_ops: [queued_op_empty(), queued_op_empty()]
+        pending_op_len: 0u64
+    }
+}
+
+/// Allocates an idle `InteractionQueue`.
+pub fn interaction_queue_new() -> InteractionQueue {
+    InteractionQueue {
+        ring: Vec.filled<ClickAction>(MAX_QUEUED_CLICKS, click_action_empty())
+        head: 0u64
+        len: 0u64
+        operating: false
+        screen_gen: 0u64
+        container_id: 0i32
+        next_send_ms: 0u64
+        pending_ops: [queued_op_empty(), queued_op_empty()]
+        pending_op_len: 0u64
+    }
+}
+
+/// Clears all queued clicks, pending ops, and lowers `operating` (called on close/relog/abort).
+@budget(max_heap_allocs: 0)
+pub fn iq_clear(mut q: InteractionQueue) {
+    q.head = 0u64
+    q.len = 0u64
+    q.operating = false
+    q.screen_gen = 0u64
+    q.container_id = 0i32
+    q.next_send_ms = 0u64
+    q.pending_op_len = 0u64
+}
+
+/// Starts a new batch of `clicks[0..count]` for `(screen_gen, container_id)`.
+/// Returns `false` without mutating the queue if `count` does not fit.
+@budget(max_heap_allocs: 0)
+pub fn iq_enqueue_batch(
+    mut q: InteractionQueue,
+    screen_gen: u64,
+    container_id: i32,
+    clicks: [ClickAction],
+    count: u64,
+) -> bool {
+    let cap: u64 = q.ring.len()
+    if count > clicks.len() || count > cap - q.len {
+        return false
+    }
+    if count == 0u64 {
+        return true
+    }
+    if q.len == 0u64 {
+        q.screen_gen = screen_gen
+        q.container_id = container_id
+    } else if q.screen_gen != screen_gen || q.container_id != container_id {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < count {
+        let pos: u64 = (q.head + q.len) % cap
+        q.ring[pos] = clicks[i]
+        q.len += 1u64
+        i += 1u64
+    }
+    q.operating = true
+    true
+}
+
+/// Offers a follow-up operation to the 2-slot queue; returns `false` when full.
+@budget(max_heap_allocs: 0)
+pub fn iq_offer_op(mut q: InteractionQueue, req: QueuedOp) -> bool {
+    if q.pending_op_len >= MAX_QUEUED_OPS {
+        return false
+    }
+    q.pending_ops[q.pending_op_len] = req
+    q.pending_op_len += 1u64
+    true
+}
+
+/// Pops the next queued follow-up operation when the click ring is empty.
+@budget(max_heap_allocs: 0)
+pub fn iq_poll_next_op(mut q: InteractionQueue) -> Option<QueuedOp> {
+    if q.len > 0u64 || q.pending_op_len == 0u64 {
+        return .None
+    }
+    let first: QueuedOp = q.pending_ops[0u64]
+    q.pending_ops[0u64] = q.pending_ops[1u64]
+    q.pending_ops[1u64] = queued_op_empty()
+    q.pending_op_len -= 1u64
+    .Some(first)
+}
+
+/// Pops up to `out.len()` clicks whose `interaction_interval_ms` deadline has elapsed at `now_ms`.
+///
+/// Immediately aborts and clears the queue if `screen_gen` or `container_id` changed.
+/// Returns the number of clicks copied into `out`.
+@budget(max_heap_allocs: 0)
+pub fn iq_poll_due(
+    mut q: InteractionQueue,
+    now_ms: u64,
+    interval_ms: i32,
+    screen_gen: u64,
+    container_id: i32,
+    mut out: [ClickAction],
+) -> u64 {
+    if q.len == 0u64 {
+        if q.pending_op_len == 0u64 {
+            q.operating = false
+        }
+        return 0u64
+    }
+    if screen_gen == 0u64 || q.screen_gen != screen_gen || q.container_id != container_id {
+        iq_clear(mut q)
+        return 0u64
+    }
+    let step_ms: u64 = clamp_i32(interval_ms, INTERACTION_INTERVAL_MIN, INTERACTION_INTERVAL_MAX).to_u64()
+    let cap: u64 = q.ring.len()
+    let emitted: u64 = 0u64
+    while q.len > 0u64 && emitted < out.len() && now_ms >= q.next_send_ms {
+        out[emitted] = q.ring[q.head]
+        q.head = (q.head + 1u64) % cap
+        q.len -= 1u64
+        emitted += 1u64
+        if q.next_send_ms == 0u64 {
+            q.next_send_ms = now_ms + step_ms
+        } else {
+            let next: u64 = q.next_send_ms + step_ms
+            // Avoid bursting far behind after a long pause.
+            q.next_send_ms = if next + step_ms * 8u64 < now_ms { now_ms } else { next }
+        }
+    }
+    if q.len == 0u64 && q.pending_op_len == 0u64 {
+        q.operating = false
+    }
+    emitted
+}
+
+/// Returns `true` when an outside-inventory click (`slot_id < 0`) must be cancelled
+/// so vanilla does not accidentally throw the stack carried mid-operation.
+@budget(max_heap_allocs: 0)
+pub fn iq_should_block_outside_click(q: InteractionQueue, slot_id: i32) -> bool {
+    q.operating && slot_id < 0i32
+}
+
+/// Pitch-ramping, cooldown-gated interaction sound tracker matching upstream `SoundManager`.
+@derive(Copy, Eq)
+pub struct SoundTracker {
+    /// Earliest monotonic ms when the next sound may start (`0` = ready).
+    pub next_sound_ms: u64
+    /// Current pitch to emit on the next `sound_next_cue`.
+    pub pitch: f32
+    /// Pitch increment added on every interaction (even when gated by `sound_interval`).
+    pub increment: f32
+}
+
+/// Creates a fresh `SoundTracker`.
+@budget(max_heap_allocs: 0)
+pub fn sound_tracker_new() -> SoundTracker {
+    SoundTracker {
+        next_sound_ms: 0u64
+        pitch: 1.0f32
+        increment: 0.01f32
+    }
+}
+
+/// Returns `true` when client-side sorting sounds should play.
+@budget(max_heap_allocs: 0)
+pub fn should_play_sort_sounds(cfg: Config) -> bool {
+    cfg.play_sound_sort && cfg.sound_volume > 0.0f32
+}
+
+/// Returns `true` when client-side fill/transfer sounds should play.
+@budget(max_heap_allocs: 0)
+pub fn should_play_other_sounds(cfg: Config) -> bool {
+    cfg.play_sound_other && cfg.sound_volume > 0.0f32
+}
+
+/// Resets `st` for an operation expecting `expected_count` sounds (guards `<= 0` safely).
+@budget(max_heap_allocs: 0)
+pub fn sound_reset_for_count(mut st: SoundTracker, cfg: Config, expected_count: i32) {
+    let pmin: f32 = clamp_f32_safe(cfg.sound_pitch_min, SOUND_PITCH_MIN, SOUND_PITCH_MAX, SOUND_PITCH_MIN_DEFAULT)
+    let pmax: f32 = clamp_f32_safe(cfg.sound_pitch_max, pmin, SOUND_PITCH_MAX, SOUND_PITCH_MAX_DEFAULT)
+    let denom: i32 = if expected_count <= 0i32 { 1i32 } else { expected_count }
+    st.increment = (pmax - pmin) / denom.to_f32()
+    st.pitch = pmin
+}
+
+/// Advances pitch (even if skipped by `sound_interval`) and returns a `SoundCue` when allowed.
+@budget(max_heap_allocs: 0)
+pub fn sound_next_cue(mut st: SoundTracker, cfg: Config, sound_hash: u64, now_ms: u64) -> Option<SoundCue> {
+    let pmax: f32 = clamp_f32_safe(cfg.sound_pitch_max, SOUND_PITCH_MIN, SOUND_PITCH_MAX, SOUND_PITCH_MAX_DEFAULT)
+    let pmin: f32 = clamp_f32_safe(cfg.sound_pitch_min, SOUND_PITCH_MIN, pmax, SOUND_PITCH_MIN_DEFAULT)
+    let cur_pitch: f32 = clamp_f32_safe(st.pitch, pmin, pmax, pmin)
+    let next_p: f32 = cur_pitch + st.increment
+    st.pitch = if next_p > pmax { pmax } else { next_p }
+
+    if now_ms < st.next_sound_ms {
+        return .None
+    }
+    let iv: u64 = clamp_i32(cfg.sound_interval, SOUND_INTERVAL_MIN, SOUND_INTERVAL_MAX).to_u64()
+    st.next_sound_ms = now_ms + iv
+    if sound_hash == 0u64 || cfg.sound_volume <= 0.0f32 {
+        return .None
+    }
+    .Some(SoundCue {
+        sound_hash
+        voice_id: if cfg.allow_sound_overlap { 0u64 } else { SOUND_VOICE_ID }
+        volume: clamp_f32_safe(cfg.sound_volume, SOUND_VOLUME_MIN, SOUND_VOLUME_MAX, SOUND_VOLUME_DEFAULT)
+        pitch: cur_pitch
+    })
+}
+
+/// Estimates sort interaction sounds matching upstream `SoundManager.estimateSortSounds`.
+@budget(max_heap_allocs: 0)
+pub fn estimate_sort_sounds(stacks: [SlotSnapshot], count: u64) -> i32 {
+    let n: u64 = if count < stacks.len() { count } else { stacks.len() }
+    let non_empty: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if !slot_is_empty(stacks[i]) {
+            non_empty += 1u64
+        }
+        i += 1u64
+    }
+    let holes: u64 = 0u64
+    i = 0u64
+    while i < non_empty {
+        if slot_is_empty(stacks[i]) {
+            holes += 1u64
+        }
+        i += 1u64
+    }
+    let sz: u64 = non_empty + holes
+    let total: u64 = sz + sz / 15u64
+    if total == 0u64 { 1i32 } else { total.to_i32() }
+}
+
+/// Estimates stack-fill sounds matching upstream `SoundManager.estimateStackFillSounds`.
+@budget(max_heap_allocs: 0)
+pub fn estimate_stack_fill_sounds(src: [SlotSnapshot], src_n: u64, dst: [SlotSnapshot], dst_n: u64) -> i32 {
+    let dst_partial: u64 = 0u64
+    let i: u64 = 0u64
+    while i < dst_n && i < dst.len() {
+        let s: SlotSnapshot = dst[i]
+        if !slot_is_empty(s) && s.count < slot_max_for_item(s, s) {
+            dst_partial += 1u64
+        }
+        i += 1u64
+    }
+    let src_cnt: u64 = 0u64
+    i = 0u64
+    while i < src_n && i < src.len() {
+        if !slot_is_empty(src[i]) {
+            src_cnt += 1u64
+        }
+        i += 1u64
+    }
+    let est: u64 = (dst_partial / 2u64 + src_cnt / 2u64) / 2u64
+    if est == 0u64 { 1i32 } else { est.to_i32() }
+}
+
+/// Estimates transfer sounds matching upstream `SoundManager.estimateTransferSounds`.
+@budget(max_heap_allocs: 0)
+pub fn estimate_transfer_sounds(src: [SlotSnapshot], src_n: u64, dst: [SlotSnapshot], dst_n: u64) -> i32 {
+    let src_cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < src_n && i < src.len() {
+        if !slot_is_empty(src[i]) {
+            src_cnt += 1u64
+        }
+        i += 1u64
+    }
+    let holes: u64 = 0u64
+    i = 0u64
+    while i < dst_n && i < dst.len() {
+        if slot_is_empty(dst[i]) {
+            holes += 1u64
+        }
+        i += 1u64
+    }
+    holes += holes / 8u64
+    let m: u64 = if src_cnt < holes { src_cnt } else { holes }
+    if m == 0u64 { 1i32 } else { m.to_i32() }
+}
+
+/// One scheduled automatic operation triggered `ticks_left` after opening a screen.
+@derive(Copy, Eq)
+pub struct ScheduledAutoOp {
+    /// `true` when this slot is active.
+    pub active: bool
+    /// Remaining client ticks before firing.
+    pub ticks_left: i32
+    /// Target screen generation (cancelled automatically if the screen changes).
+    pub screen_gen: u64
+    /// `true` for player-side trigger, `false` for container-side trigger.
+    pub is_player_inv: bool
+    /// Operation to invoke.
+    pub op: Operation
+    /// Reference slot index in `menu.slots`.
+    pub ref_slot: u16
+}
+
+/// Returns an inactive `ScheduledAutoOp`.
+@budget(max_heap_allocs: 0)
+pub fn scheduled_auto_op_empty() -> ScheduledAutoOp {
+    ScheduledAutoOp {
+        active: false
+        ticks_left: 0i32
+        screen_gen: 0u64
+        is_player_inv: false
+        op: .Sort
+        ref_slot: 0u16
+    }
+}
+
+/// Fixed-capacity (8) tick-based scheduler for `autoOp` triggers (matches `TaskManager` usage).
+@derive(Copy, Eq)
+pub struct AutoOpScheduler {
+    /// Up to 8 scheduled triggers (at most 4 container + 4 player).
+    pub items: [ScheduledAutoOp; 8]
+}
+
+/// Creates an empty `AutoOpScheduler`.
+@budget(max_heap_allocs: 0)
+pub fn auto_op_scheduler_new() -> AutoOpScheduler {
+    AutoOpScheduler { items: [scheduled_auto_op_empty(); 8] }
+}
+
+/// Clears all scheduled auto operations.
+@budget(max_heap_allocs: 0)
+pub fn auto_op_clear(mut s: AutoOpScheduler) {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        s.items[i].active = false
+        i += 1u64
+    }
+}
+
+/// Schedules an automatic operation after `delay_ticks` client ticks.
+@budget(max_heap_allocs: 0)
+pub fn auto_op_schedule(
+    mut s: AutoOpScheduler,
+    screen_gen: u64,
+    is_player_inv: bool,
+    op: Operation,
+    ref_slot: u16,
+    delay_ticks: i32,
+) -> bool {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if !s.items[i].active {
+            s.items[i] = ScheduledAutoOp {
+                active: true
+                ticks_left: clamp_i32(delay_ticks, AUTO_OP_DELAY_MIN, AUTO_OP_DELAY_MAX)
+                screen_gen
+                is_player_inv
+                op
+                ref_slot
+            }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Advances all scheduled auto-ops by 1 tick, copying due entries into `out` (suppressed when `cancel_held`).
+@budget(max_heap_allocs: 0)
+pub fn auto_op_tick(
+    mut s: AutoOpScheduler,
+    active_screen_gen: u64,
+    cancel_held: bool,
+    mut out: [ScheduledAutoOp; 8],
+) -> u64 {
+    let fired: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if s.items[i].active {
+            if active_screen_gen == 0u64 || s.items[i].screen_gen != active_screen_gen {
+                s.items[i].active = false
+            } else if s.items[i].ticks_left <= 0i32 {
+                let item: ScheduledAutoOp = s.items[i]
+                s.items[i].active = false
+                if !cancel_held {
+                    out[fired] = item
+                    fired += 1u64
+                }
+            } else {
+                s.items[i].ticks_left -= 1i32
+            }
+        }
+        i += 1u64
+    }
+    fired
+}
+
+/// Transient centered warning overlay message shown on container screens (100 ticks).
+pub struct OverlayMessage {
+    /// `true` while visible.
+    pub active: bool
+    /// Primary error body line.
+    pub text: str
+    /// Remaining ticks until cleared.
+    pub ticks_left: u32
+}
+
+/// Creates an inactive `OverlayMessage`.
+pub fn overlay_message_new() -> OverlayMessage {
+    OverlayMessage { active: false, text: "", ticks_left: 0u32 }
+}
+
+/// Sets a new overlay message for `ticks` client ticks.
+pub fn overlay_message_set(mut m: OverlayMessage, text: str, ticks: u32) {
+    m.active = ticks > 0u32 && !text.is_empty()
+    m.text = text.clone()
+    m.ticks_left = ticks
+}
+
+/// Clears the overlay message immediately.
+pub fn overlay_message_clear(mut m: OverlayMessage) {
+    m.active = false
+    m.text = ""
+    m.ticks_left = 0u32
+}
+
+/// Advances the overlay message countdown by 1 tick.
+@budget(max_heap_allocs: 0)
+pub fn overlay_message_tick(mut m: OverlayMessage) {
+    if !m.active {
+        return
+    }
+    if m.ticks_left <= 1u32 {
+        m.active = false
+        m.ticks_left = 0u32
+    } else {
+        m.ticks_left -= 1u32
+    }
+}
+
+/// Action resolved from an in-screen key or mouse press (`AbstractContainerScreenMixin.clientsort$getOperation`).
+@derive(Copy, Eq)
+pub enum KeybindAction {
+    /// Do not intercept; let vanilla handle the event.
+    None
+    /// Open `SelectorScreen` for the current container screen.
+    OpenEditor
+    /// Run `Operation` using the hovered slot as origin.
+    RunOp {
+        /// Operation to invoke.
+        op: Operation
+    }
+}
+
+/// Vanilla keybind conflict flags evaluated for the incoming key/mouse event.
+@derive(Copy, Eq)
+pub struct VanillaKeyConflicts {
+    /// Event matches `Options.keyPickItem`.
+    pub matches_pick_item: bool
+    /// Event matches `Options.keyDrop`.
+    pub matches_drop: bool
+    /// Event matches `Options.keySwapOffhand`.
+    pub matches_swap_offhand: bool
+    /// Event matches any `Options.keyHotbarSlots[0..9]`.
+    pub matches_hotbar: bool
+}
+
+/// Returns a `VanillaKeyConflicts` with all flags `false`.
+@budget(max_heap_allocs: 0)
+pub fn vanilla_conflicts_none() -> VanillaKeyConflicts {
+    VanillaKeyConflicts {
+        matches_pick_item: false
+        matches_drop: false
+        matches_swap_offhand: false
+        matches_hotbar: false
+    }
+}
+
+/// Resolves an incoming key or mouse press inside a container screen, honoring all
+/// upstream vanilla conflict guards (`keyPickItem`, `keyDrop`, `keySwapOffhand`, `keyHotbarSlots`).
+@budget(max_heap_allocs: 0)
+pub fn resolve_keybind_action(
+    ks: KeybindSet,
+    input: KeyBind,
+    has_hovered_slot: bool,
+    hovered_has_item: bool,
+    has_carried: bool,
+    player_has_infinite_materials: bool,
+    text_focused: bool,
+    conflicts: VanillaKeyConflicts,
+) -> KeybindAction {
+    if input.kind == .Unbound {
+        return .None
+    }
+    if text_focused && input.kind == .Keyboard {
+        return .None
+    }
+    let is_edit: bool = ks.edit == input
+    if !has_hovered_slot {
+        return if is_edit { .OpenEditor } else { .None }
+    }
+    if conflicts.matches_pick_item && player_has_infinite_materials && (hovered_has_item || has_carried) {
+        return .None
+    }
+    if conflicts.matches_drop && hovered_has_item {
+        return .None
+    }
+    if conflicts.matches_swap_offhand || conflicts.matches_hotbar {
+        return .None
+    }
+    if is_edit {
+        .OpenEditor
+    } else if ks.sort == input {
+        .RunOp { op: .Sort }
+    } else if ks.stack_fill == input {
+        .RunOp { op: .StackFill }
+    } else if ks.match_transfer == input {
+        .RunOp { op: .MatchTransfer }
+    } else if ks.transfer == input {
+        .RunOp { op: .Transfer }
+    } else {
+        .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scoping and slot-group discovery (`ContainerScreenHelper` / `CreativeContainerScreenHelper`)
+// ---------------------------------------------------------------------------
+
+/// Computes the `Scope` of `slot` on `screen`, matching upstream `ContainerScreenHelper`
+/// and `CreativeContainerScreenHelper`.
+@budget(max_heap_allocs: 0)
+pub fn slot_scope(
+    screen: ScreenSnapshot,
+    slot: SlotSnapshot,
+    hotbar_scope: HotbarScope,
+    extra_scope: ExtraSlotScope,
+) -> Scope {
+    let is_creative_screen: bool = (screen.flags & SCREEN_F_CREATIVE) != 0u32
+    let inv_open: bool = (screen.flags & SCREEN_F_CREATIVE_INV_TAB) != 0u32
+    if is_creative_screen && !inv_open {
+        if (slot.flags & SLOT_F_PLAYER_INV) != 0u32 && slot.container_slot < 9u16 {
+            return match hotbar_scope {
+                .Hotbar => .PlayerInvHotbar,
+                .Inventory => .PlayerInvHotbar,
+                .None => .Invalid,
+            }
+        }
+        return .Invalid
+    }
+    if (slot.flags & (SLOT_F_FAKE | SLOT_F_SINGLE_ITEM | SLOT_F_DESTROY_ITEM | SLOT_F_CREATIVE_PICKER)) != 0u32 {
+        return .Invalid
+    }
+    if slot.container_group == 0u16 {
+        return .Invalid
+    }
+    if (slot.flags & SLOT_F_PLAYER_INV) != 0u32 {
+        let merge_with_hotbar: bool = false
+        if slot.container_slot > 35u16 {
+            match extra_scope {
+                .Hotbar => { merge_with_hotbar = true },
+                .Extra => { return .PlayerInvExtra },
+                .Inventory => {},
+                .None => { return .Invalid },
+            }
+        }
+        if merge_with_hotbar || slot.container_slot < 9u16 {
+            match hotbar_scope {
+                .Hotbar => { return .PlayerInvHotbar },
+                .Inventory => {},
+                .None => { return .Invalid },
+            }
+        }
+        return .PlayerInv
+    }
+    .ContainerInv
+}
+
+/// Finds the largest contiguous ascending-`container_slot` group for `target_scope`,
+/// writing slot-array indices into `out_best` and returning the group length.
+@budget(max_heap_allocs: 0)
+pub fn find_largest_slot_group(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    target_scope: Scope,
+    hotbar_scope: HotbarScope,
+    extra_scope: ExtraSlotScope,
+    mut cur: [u16],
+    mut out_best: [u16],
+) -> u64 {
+    if target_scope == .Invalid {
+        return 0u64
+    }
+    let n: u64 = slots.len()
+    if n > MAX_SLOTS { n = MAX_SLOTS }
+    let cur_len: u64 = 0u64
+    let best_len: u64 = 0u64
+    let last_idx: i32 = 2147483647i32
+    let last_grp: u16 = 0u16
+
+    let i: u64 = 0u64
+    while i < n {
+        let s: SlotSnapshot = slots[i]
+        if s.container_group != 0u16 && slot_scope(screen, s, hotbar_scope, extra_scope) == target_scope {
+            let cidx: i32 = s.container_slot.to_i32()
+            if cidx <= last_idx || s.container_group != last_grp {
+                if cur_len > best_len {
+                    copy_u16(cur, mut out_best, cur_len)
+                    best_len = cur_len
+                }
+                cur_len = 0u64
+            }
+            if cur_len < cur.len() {
+                cur[cur_len] = i.to_u16()
+                cur_len += 1u64
+            }
+            last_idx = cidx
+            last_grp = s.container_group
+        }
+        i += 1u64
+    }
+    if cur_len > best_len {
+        copy_u16(cur, mut out_best, cur_len)
+        best_len = cur_len
+    }
+    best_len
+}
+
+/// Finds the slot group containing `ref_pos` (index in `slots`) for `target_scope`,
+/// writing indices into `out` and returning the count. Matches upstream `getGroupForSlot`.
+@budget(max_heap_allocs: 0)
+pub fn find_group_for_slot(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    ref_pos: u64,
+    target_scope: Scope,
+    hotbar_scope: HotbarScope,
+    extra_scope: ExtraSlotScope,
+    mut out: [u16],
+) -> u64 {
+    if target_scope == .Invalid || ref_pos >= slots.len() {
+        return 0u64
+    }
+    let n: u64 = if slots.len() > MAX_SLOTS { MAX_SLOTS } else { slots.len() }
+    let ref_grp: u16 = slots[ref_pos].container_group
+    if ref_grp == 0u16 {
+        return 0u64
+    }
+    if target_scope == .PlayerInv || target_scope == .PlayerInvHotbar {
+        let cnt: u64 = 0u64
+        let saw_ref: bool = false
+        let i: u64 = 0u64
+        while i < n {
+            let s: SlotSnapshot = slots[i]
+            if s.container_group == ref_grp && slot_scope(screen, s, hotbar_scope, extra_scope) == target_scope {
+                if cnt < out.len() {
+                    out[cnt] = i.to_u16()
+                    cnt += 1u64
+                }
+                if i == ref_pos {
+                    saw_ref = true
+                }
+            }
+            i += 1u64
+        }
+        return if saw_ref { cnt } else { 0u64 }
+    }
+
+    let cur_len: u64 = 0u64
+    let saw_ref: bool = false
+    let last_idx: i32 = 2147483647i32
+    let last_grp: u16 = 0u16
+    let i: u64 = 0u64
+    while i < n {
+        let s: SlotSnapshot = slots[i]
+        if s.container_group != 0u16 && slot_scope(screen, s, hotbar_scope, extra_scope) == target_scope {
+            let cidx: i32 = s.container_slot.to_i32()
+            if cidx <= last_idx || s.container_group != last_grp {
+                if saw_ref {
+                    return cur_len
+                }
+                cur_len = 0u64
+            }
+            if cur_len < out.len() {
+                out[cur_len] = i.to_u16()
+                cur_len += 1u64
+            }
+            if i == ref_pos {
+                saw_ref = true
+            }
+            last_idx = cidx
+            last_grp = s.container_group
+        }
+        i += 1u64
+    }
+    if saw_ref { cur_len } else { 0u64 }
+}
+
+/// Finds the primary non-player `container_group` before the first player-inventory slot,
+/// matching upstream `TriggerButtonManager.getContainer`. Returns `0` when none.
+@budget(max_heap_allocs: 0)
+pub fn find_primary_container_group(
+    slots: [SlotSnapshot],
+    mut grp_ids: [u16],
+    mut grp_scores: [u16],
+) -> u16 {
+    let seen: u64 = 0u64
+    let i: u64 = 0u64
+    while i < slots.len() && i < MAX_SLOTS {
+        let s: SlotSnapshot = slots[i]
+        if s.container_group == 0u16 {
+            i += 1u64
+            continue
+        }
+        if (s.flags & SLOT_F_PLAYER_INV) != 0u32 {
+            break
+        }
+        let found: bool = false
+        let j: u64 = 0u64
+        while j < seen {
+            if grp_ids[j] == s.container_group {
+                grp_scores[j] += 1u16
+                found = true
+                break
+            }
+            j += 1u64
+        }
+        if !found && seen < grp_ids.len() && seen < grp_scores.len() {
+            grp_ids[seen] = s.container_group
+            grp_scores[seen] = 1u16
+            seen += 1u64
+        }
+        i += 1u64
+    }
+    let best_grp: u16 = 0u16
+    let best_score: u16 = 0u16
+    let k: u64 = 0u64
+    while k < seen {
+        if grp_scores[k] > best_score {
+            best_score = grp_scores[k]
+            best_grp = grp_ids[k]
+        }
+        k += 1u64
+    }
+    best_grp
+}
+
+/// Picks the anchor reference slot index (into `slots`) using upstream's exact
+/// `0.8 * x + 0.2 * y` weighted score (`TriggerButtonManager.getReferenceSlot`).
+@budget(max_heap_allocs: 0)
+pub fn find_reference_slot(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    is_player_inv: bool,
+    anchor_left: bool,
+    hotbar_scope: HotbarScope,
+    extra_scope: ExtraSlotScope,
+    mut cur: [u16],
+    mut best_grp: [u16],
+) -> i32 {
+    if screen.screen_w <= 0i32 || screen.screen_h <= 0i32 {
+        return -1i32
+    }
+    let scope: Scope = if is_player_inv { .PlayerInv } else { .ContainerInv }
+    let glen: u64 = find_largest_slot_group(screen, slots, scope, hotbar_scope, extra_scope, mut cur, mut best_grp)
+    if glen == 0u64 {
+        return -1i32
+    }
+    let sw: f64 = screen.screen_w.to_f64()
+    let sh: f64 = screen.screen_h.to_f64()
+    let best_idx: i32 = -1i32
+    let best_score: f64 = -1.0f64
+    let i: u64 = 0u64
+    while i < glen {
+        let si: u64 = best_grp[i].to_u64()
+        let s: SlotSnapshot = slots[si]
+        let rel_x: i32 = clamp_i32(s.x.to_i32() - screen.left_pos, 0i32, screen.screen_w)
+        let rel_y: i32 = clamp_i32(s.y.to_i32() - screen.top_pos, 0i32, screen.screen_h)
+        let xf: f64 = rel_x.to_f64() / sw
+        let yf: f64 = rel_y.to_f64() / sh
+        let x: f64 = if anchor_left { 1.0f64 - xf } else { xf }
+        let y: f64 = 1.0f64 - yf
+        let score: f64 = x * 0.8f64 + y * 0.2f64
+        if score > best_score {
+            best_score = score
+            best_idx = si.to_i32()
+        }
+        i += 1u64
+    }
+    best_idx
+}
+
+/// Returns `true` when `slot` is eligible to participate in an operation (matches `SingleUseOperator.collectSlots`).
+@budget(max_heap_allocs: 0)
+pub fn slot_is_operable(slot: SlotSnapshot) -> bool {
+    let blocked: u32 = SLOT_F_FAKE
+        | SLOT_F_RESULT
+        | SLOT_F_NON_INTERACTIVE
+        | SLOT_F_IGNORED
+        | SLOT_F_POLICY_IGNORED
+        | SLOT_F_DESTROY_ITEM
+        | SLOT_F_CREATIVE_PICKER
+        | SLOT_F_SINGLE_ITEM
+    if (slot.flags & blocked) != 0u32 {
+        return false
+    }
+    if slot.container_group == 0u16 {
+        return false
+    }
+    if (slot.flags & SLOT_F_MAY_PLACE_GENERIC) == 0u32 {
+        return false
+    }
+    if !slot_is_empty(slot) && (slot.flags & SLOT_F_MAY_PICKUP) == 0u32 {
+        return false
+    }
+    true
+}
+
+/// Collects operable `SlotSnapshot` copies for the group containing `ref_pos` into `out`.
+@budget(max_heap_allocs: 0)
+pub fn collect_operable_slots(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    ref_pos: u64,
+    hotbar_scope: HotbarScope,
+    extra_scope: ExtraSlotScope,
+    mut group_tmp: [u16],
+    mut out: [SlotSnapshot],
+) -> u64 {
+    if ref_pos >= slots.len() {
+        return 0u64
+    }
+    let scope: Scope = slot_scope(screen, slots[ref_pos], hotbar_scope, extra_scope)
+    if scope == .Invalid {
+        return 0u64
+    }
+    let glen: u64 = find_group_for_slot(screen, slots, ref_pos, scope, hotbar_scope, extra_scope, mut group_tmp)
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < glen && cnt < out.len() {
+        let s: SlotSnapshot = slots[group_tmp[i].to_u64()]
+        if slot_is_operable(s) {
+            out[cnt] = s
+            cnt += 1u64
+        }
+        i += 1u64
+    }
+    cnt
+}
+
+/// Translates menu slot IDs for creative-screen server packets (`-9` when inventory tab is closed).
+@budget(max_heap_allocs: 0)
+pub fn translate_slot_ids_for_server(screen: ScreenSnapshot, mut ids: [i32], count: u64) {
+    let is_creative: bool = (screen.flags & SCREEN_F_CREATIVE) != 0u32
+    let inv_open: bool = (screen.flags & SCREEN_F_CREATIVE_INV_TAB) != 0u32
+    if is_creative && !inv_open {
+        let i: u64 = 0u64
+        while i < count && i < ids.len() {
+            ids[i] -= 9i32
+            i += 1u64
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Client survival click-sequence planners (`ClientSurvivalOperator`)
+// ---------------------------------------------------------------------------
+
+/// Plans a full client-side survival `Sort` (collect partial stacks + cycle-sort) into
+/// `scratch.plan_clicks[0..res.click_count]`.
+///
+/// Refuses cleanly (0 clicks) when `screen.has_carried`, spectator, `order == .None`,
+/// or when any swap cannot be executed safely with an empty cursor at completion.
+@budget(max_heap_allocs: 0)
+pub fn plan_survival_sort(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    order: SortOrder,
+    cfg: Config,
+    text_arena: [u8],
+    mut scratch: EngineScratch,
+) -> PlanResult {
+    if order == .None || (screen.flags & (SCREEN_F_SPECTATOR | SCREEN_F_DISABLE_TWEAKS)) != 0u32 {
+        return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: true, aborted: false }
+    }
+    if screen.has_carried {
+        return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: false, aborted: true }
+    }
+    let n: u64 = collect_operable_slots(
+        screen,
+        slots,
+        origin_ref,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.origin.view_of_mut(),
+    )
+    if n <= 1u64 {
+        return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: true, aborted: false }
+    }
+
+    // 1. Collect partial stacks.
+    let out_len: u64 = 0u64
+    let collect_ok: bool = emit_survival_collect(
+        mut scratch.origin.view_of_mut(),
+        n,
+        mut scratch.stage_clicks.view_of_mut(),
+        mut scratch.plan_clicks.view_of_mut(),
+        mut out_len,
+    )
+    if !collect_ok {
+        return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: false, aborted: true }
+    }
+    let after_collect_len: u64 = out_len
+
+    // 2. Compute sorted permutation.
+    compute_sort_key(
+        order,
+        scratch.origin.view_of(),
+        n,
+        text_arena,
+        cfg.use_start_overrides,
+        cfg.use_end_overrides,
+        mut scratch.totals.view_of_mut(),
+        mut scratch.sort_key.view_of_mut(),
+        mut scratch.merge_tmp.view_of_mut(),
+    )
+
+    // 3. Pre-check that every destination slot can hold its assigned stack (guards
+    //    heterogeneous per-slot capacities and shulker-box nesting before emitting clicks).
+    let pi: u64 = 0u64
+    while pi < n {
+        let si: u64 = scratch.sort_key[pi].to_u64()
+        if si != pi {
+            let src_s: SlotSnapshot = scratch.origin[si]
+            let dst_s: SlotSnapshot = scratch.origin[pi]
+            if !slot_is_empty(src_s) {
+                if !slot_may_place_item(dst_s, src_s) || src_s.count > slot_max_for_item(dst_s, src_s) {
+                    // Keep the safe collect phase only (cursor is guaranteed empty after collect).
+                    return PlanResult { click_count: after_collect_len, estimated_sounds: 0i32, ok: false, aborted: true }
+                }
+            }
+        }
+        pi += 1u64
+    }
+
+    let play_sound: bool = should_play_sort_sounds(cfg)
+    let est: i32 = if play_sound { estimate_sort_sounds(scratch.origin.view_of(), n) } else { 0i32 }
+
+    // 4. Emit cycle-following PICKUP clicks.
+    let sort_ok: bool = emit_survival_cycle_sort(
+        mut scratch.origin.view_of_mut(),
+        n,
+        scratch.sort_key.view_of(),
+        mut scratch.src_to_dst.view_of_mut(),
+        mut scratch.done.view_of_mut(),
+        mut scratch.orig_empty.view_of_mut(),
+        mut scratch.cur_empty.view_of_mut(),
+        cfg.bundles_use_right_click,
+        play_sound,
+        mut scratch.plan_clicks.view_of_mut(),
+        mut out_len,
+    )
+    if !sort_ok {
+        // Roll back the cycle-sort phase so the cursor is never left holding an item.
+        return PlanResult { click_count: after_collect_len, estimated_sounds: 0i32, ok: false, aborted: true }
+    }
+    PlanResult { click_count: out_len, estimated_sounds: est, ok: true, aborted: false }
+}
+
+/// Plans a client-side survival `StackFill` into `scratch.plan_clicks`.
+@budget(max_heap_allocs: 0)
+pub fn plan_survival_stack_fill(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    other_ref: u64,
+    cfg: Config,
+    mut scratch: EngineScratch,
+) -> PlanResult {
+    plan_survival_directional(screen, slots, origin_ref, other_ref, .StackFill, cfg, mut scratch)
+}
+
+/// Plans a client-side survival `MatchTransfer` (Restock) into `scratch.plan_clicks`.
+@budget(max_heap_allocs: 0)
+pub fn plan_survival_match_transfer(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    other_ref: u64,
+    cfg: Config,
+    mut scratch: EngineScratch,
+) -> PlanResult {
+    plan_survival_directional(screen, slots, origin_ref, other_ref, .MatchTransfer, cfg, mut scratch)
+}
+
+/// Plans a client-side survival `Transfer` (Transfer All) into `scratch.plan_clicks`.
+@budget(max_heap_allocs: 0)
+pub fn plan_survival_transfer(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    other_ref: u64,
+    cfg: Config,
+    mut scratch: EngineScratch,
+) -> PlanResult {
+    plan_survival_directional(screen, slots, origin_ref, other_ref, .Transfer, cfg, mut scratch)
+}
+
+/// Plans a creative-mode `Sort` (`ClientCreativeOperator`) into `scratch.plan_creative`.
+/// Returns the number of `CreativeSetAction` entries written.
+@budget(max_heap_allocs: 0)
+pub fn plan_creative_sort(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    order: SortOrder,
+    cfg: Config,
+    text_arena: [u8],
+    mut scratch: EngineScratch,
+) -> u64 {
+    if order == .None || (screen.flags & SCREEN_F_SPECTATOR) != 0u32 {
+        return 0u64
+    }
+    let n: u64 = collect_operable_slots(
+        screen,
+        slots,
+        origin_ref,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.origin.view_of_mut(),
+    )
+    if n <= 1u64 {
+        return 0u64
+    }
+    // Keep original target_menu_index of each stack's source slot in `matched`.
+    let k: u64 = 0u64
+    while k < n {
+        scratch.matched[k] = scratch.origin[k].target_menu_index
+        k += 1u64
+    }
+    // Logical collect (backwards src, forwards dst).
+    let ii: u64 = n
+    while ii > 0u64 {
+        ii -= 1u64
+        let src: SlotSnapshot = scratch.origin[ii]
+        if slot_is_empty(src) {
+            continue
+        }
+        let smax: u32 = slot_max_for_item(src, src)
+        if src.count >= smax {
+            continue
+        }
+        let j: u64 = 0u64
+        while j < ii {
+            let dst: SlotSnapshot = scratch.origin[j]
+            if !slot_is_empty(dst) && slot_same_item_same_components(src, dst) {
+                let dmax: u32 = slot_max_for_item(dst, dst)
+                if dst.count < dmax {
+                    let room: u32 = dmax - dst.count
+                    let delta: u32 = if room < src.count { room } else { src.count }
+                    src.count -= delta
+                    dst.count += delta
+                    scratch.origin[j] = dst
+                    if src.count == 0u32 {
+                        break
+                    }
+                }
+            }
+            j += 1u64
+        }
+        if src.count == 0u32 {
+            slot_clear_item(mut src)
+        }
+        scratch.origin[ii] = src
+    }
+    compute_sort_key(
+        order,
+        scratch.origin.view_of(),
+        n,
+        text_arena,
+        cfg.use_start_overrides,
+        cfg.use_end_overrides,
+        mut scratch.totals.view_of_mut(),
+        mut scratch.sort_key.view_of_mut(),
+        mut scratch.merge_tmp.view_of_mut(),
+    )
+    let play_sound: bool = should_play_sort_sounds(cfg)
+    let out_n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n && out_n < scratch.plan_creative.len() {
+        let si: u64 = scratch.sort_key[i].to_u64()
+        let src_item: SlotSnapshot = scratch.origin[si]
+        let dst_slot: u16 = scratch.origin[i].target_menu_index
+        let orig_empty: bool = slot_is_empty(scratch.origin[i])
+        if !slot_is_empty(src_item) || !orig_empty {
+            scratch.plan_creative[out_n] = CreativeSetAction {
+                dst_menu_slot: dst_slot
+                src_menu_slot: if slot_is_empty(src_item) { 0xFFFFu16 } else { scratch.matched[si] }
+                count: if slot_is_empty(src_item) { 0u32 } else { src_item.count }
+                play_sound
+            }
+            out_n += 1u64
+        }
+        i += 1u64
+    }
+    out_n
+}
+
+/// Builds a server `SortPayload.slotMapping` (`[from0, to0, ...]`) into `scratch.server_mapping`,
+/// returning the number of `i32` entries (`2 * scope_len`).
+@budget(max_heap_allocs: 0)
+pub fn build_server_sort_mapping(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    order: SortOrder,
+    cfg: Config,
+    text_arena: [u8],
+    mut scratch: EngineScratch,
+) -> u64 {
+    if order == .None {
+        return 0u64
+    }
+    let n: u64 = collect_operable_slots(
+        screen,
+        slots,
+        origin_ref,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.origin.view_of_mut(),
+    )
+    if n == 0u64 {
+        return 0u64
+    }
+    compute_sort_key(
+        order,
+        scratch.origin.view_of(),
+        n,
+        text_arena,
+        cfg.use_start_overrides,
+        cfg.use_end_overrides,
+        mut scratch.totals.view_of_mut(),
+        mut scratch.sort_key.view_of_mut(),
+        mut scratch.merge_tmp.view_of_mut(),
+    )
+    let i: u64 = 0u64
+    while i < n {
+        let from_s: SlotSnapshot = scratch.origin[scratch.sort_key[i].to_u64()]
+        let to_s: SlotSnapshot = scratch.origin[i]
+        scratch.server_mapping[i * 2u64] = from_s.target_menu_index.to_i32()
+        scratch.server_mapping[i * 2u64 + 1u64] = to_s.target_menu_index.to_i32()
+        i += 1u64
+    }
+    let total: u64 = n * 2u64
+    translate_slot_ids_for_server(screen, mut scratch.server_mapping.view_of_mut(), total)
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plan_survival_directional(
+    screen: ScreenSnapshot,
+    slots: [SlotSnapshot],
+    origin_ref: u64,
+    other_ref: u64,
+    op: Operation,
+    cfg: Config,
+    mut scratch: EngineScratch,
+) -> PlanResult {
+    if (screen.flags & (SCREEN_F_SPECTATOR | SCREEN_F_DISABLE_TWEAKS)) != 0u32 {
+        return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: true, aborted: false }
+    }
+    if screen.has_carried {
+        return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: false, aborted: true }
+    }
+    let src_n: u64 = collect_operable_slots(
+        screen,
+        slots,
+        origin_ref,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.origin.view_of_mut(),
+    )
+    let dst_n: u64 = collect_operable_slots(
+        screen,
+        slots,
+        other_ref,
+        cfg.hotbar_scope,
+        cfg.extra_slot_scope,
+        mut scratch.group_cur.view_of_mut(),
+        mut scratch.other.view_of_mut(),
+    )
+    if src_n == 0u64 || dst_n == 0u64 {
+        return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: true, aborted: false }
+    }
+    // Guard against overlapping origin and destination scopes.
+    if scratch.origin[0u64].container_group == scratch.other[0u64].container_group {
+        let oi: u64 = 0u64
+        while oi < src_n {
+            let di: u64 = 0u64
+            while di < dst_n {
+                if scratch.origin[oi].menu_index == scratch.other[di].menu_index {
+                    return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: false, aborted: true }
+                }
+                di += 1u64
+            }
+            oi += 1u64
+        }
+    }
+
+    // Build list of candidate source indices (filtered for MatchTransfer).
+    let cand_n: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < src_n {
+        let include: bool = if op == .MatchTransfer {
+            let s: SlotSnapshot = scratch.origin[ci]
+            let hit: bool = false
+            if !slot_is_empty(s) {
+                let dj: u64 = 0u64
+                while dj < dst_n {
+                    if stacks_match(scratch.other[dj], s, cfg.always_match_by_type) {
+                        hit = true
+                        break
+                    }
+                    dj += 1u64
+                }
+            }
+            hit
+        } else {
+            true
+        }
+        if include {
+            scratch.matched[cand_n] = ci.to_u16()
+            cand_n += 1u64
+        }
+        ci += 1u64
+    }
+    if cand_n == 0u64 {
+        return PlanResult { click_count: 0u64, estimated_sounds: 0i32, ok: true, aborted: false }
+    }
+
+    let allow_empty: bool = op != .StackFill
+    // Upstream ClientSurvivalOperator.fillStacks always scans backwards; transfer uses transferReverseOrder.
+    let reversed: bool = if op == .StackFill { true } else { cfg.transfer_reverse_order }
+    let play_sound: bool = should_play_other_sounds(cfg)
+    let est: i32 = if !play_sound {
+        0i32
+    } else if op == .StackFill {
+        estimate_stack_fill_sounds(scratch.origin.view_of(), src_n, scratch.other.view_of(), dst_n)
+    } else {
+        estimate_transfer_sounds(scratch.origin.view_of(), src_n, scratch.other.view_of(), dst_n)
+    }
+
+    let out_len: u64 = 0u64
+    let step_idx: u64 = 0u64
+    while step_idx < cand_n {
+        let mi: u64 = if reversed { cand_n - 1u64 - step_idx } else { step_idx }
+        let si: u64 = scratch.matched[mi].to_u64()
+        let src: SlotSnapshot = scratch.origin[si]
+        step_idx += 1u64
+        if slot_is_empty(src) {
+            continue
+        }
+
+        let stage_len: u64 = 0u64
+        scratch.stage_clicks[0u64] = ClickAction {
+            slot: src.menu_index.to_i32()
+            button: MOUSE_LEFT
+            kind: marrow.MENU_CLICK_PICKUP
+            play_sound: false
+        }
+        stage_len = 1u64
+
+        // 1. Merge into matching partial destination stacks (forwards).
+        let j: u64 = 0u64
+        while j < dst_n && src.count > 0u32 {
+            let dst: SlotSnapshot = scratch.other[j]
+            if !slot_is_empty(dst)
+                && slot_same_item_same_components(src, dst)
+                && slot_may_place_item(dst, src)
+            {
+                let dmax: u32 = slot_max_for_item(dst, src)
+                if dst.count < dmax && stage_len + 1u64 < scratch.stage_clicks.len() {
+                    let room: u32 = dmax - dst.count
+                    let delta: u32 = if room < src.count { room } else { src.count }
+                    src.count -= delta
+                    dst.count += delta
+                    scratch.other[j] = dst
+                    scratch.stage_clicks[stage_len] = ClickAction {
+                        slot: dst.menu_index.to_i32()
+                        button: MOUSE_LEFT
+                        kind: marrow.MENU_CLICK_PICKUP
+                        play_sound
+                    }
+                    stage_len += 1u64
+                }
+            }
+            j += 1u64
+        }
+
+        // 2. For Transfer / MatchTransfer, place remainder into compatible empty destination slots.
+        if allow_empty && src.count > 0u32 {
+            let ej: u64 = 0u64
+            while ej < dst_n && src.count > 0u32 {
+                let dst: SlotSnapshot = scratch.other[ej]
+                if slot_is_empty(dst) && slot_may_place_item(dst, src) {
+                    let dmax: u32 = slot_max_for_item(dst, src)
+                    if dmax > 0u32 && stage_len + 1u64 < scratch.stage_clicks.len() {
+                        let delta: u32 = if dmax < src.count { dmax } else { src.count }
+                        let placed: SlotSnapshot = dst
+                        slot_copy_item_from(mut placed, src)
+                        placed.count = delta
+                        scratch.other[ej] = placed
+                        src.count -= delta
+                        scratch.stage_clicks[stage_len] = ClickAction {
+                            slot: dst.menu_index.to_i32()
+                            button: MOUSE_LEFT
+                            kind: marrow.MENU_CLICK_PICKUP
+                            play_sound
+                        }
+                        stage_len += 1u64
+                    }
+                }
+                ej += 1u64
+            }
+        }
+
+        // Only emit pickup + placements if at least one destination accepted items.
+        if stage_len > 1u64 {
+            let need_return: bool = src.count > 0u32
+            let total_add: u64 = stage_len + (if need_return { 1u64 } else { 0u64 })
+            if out_len + total_add > scratch.plan_clicks.len() {
+                // Stop cleanly at the previous completed source slot (cursor empty).
+                return PlanResult { click_count: out_len, estimated_sounds: est, ok: false, aborted: true }
+            }
+            let k: u64 = 0u64
+            while k < stage_len {
+                scratch.plan_clicks[out_len] = scratch.stage_clicks[k]
+                out_len += 1u64
+                k += 1u64
+            }
+            if need_return {
+                scratch.plan_clicks[out_len] = ClickAction {
+                    slot: src.menu_index.to_i32()
+                    button: MOUSE_LEFT
+                    kind: marrow.MENU_CLICK_PICKUP
+                    play_sound: false
+                }
+                out_len += 1u64
+                scratch.origin[si] = src
+            } else {
+                slot_clear_item(mut src)
+                scratch.origin[si] = src
+            }
+        }
+    }
+    PlanResult { click_count: out_len, estimated_sounds: est, ok: true, aborted: false }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn emit_survival_collect(
+    mut origin: [SlotSnapshot],
+    n: u64,
+    mut stage: [ClickAction],
+    mut out: [ClickAction],
+    mut out_len: u64,
+) -> bool {
+    let ii: u64 = n
+    while ii > 0u64 {
+        ii -= 1u64
+        let src: SlotSnapshot = origin[ii]
+        if slot_is_empty(src) {
+            continue
+        }
+        let smax: u32 = slot_max_for_item(src, src)
+        if src.count >= smax {
+            continue
+        }
+        stage[0u64] = ClickAction {
+            slot: src.menu_index.to_i32()
+            button: MOUSE_LEFT
+            kind: marrow.MENU_CLICK_PICKUP
+            play_sound: false
+        }
+        let stage_len: u64 = 1u64
+        let j: u64 = 0u64
+        while j < ii && src.count > 0u32 {
+            let dst: SlotSnapshot = origin[j]
+            if !slot_is_empty(dst)
+                && slot_same_item_same_components(src, dst)
+                && slot_may_place_item(dst, src)
+            {
+                let dmax: u32 = slot_max_for_item(dst, src)
+                if dst.count < dmax && stage_len + 1u64 < stage.len() {
+                    let room: u32 = dmax - dst.count
+                    let delta: u32 = if room < src.count { room } else { src.count }
+                    src.count -= delta
+                    dst.count += delta
+                    origin[j] = dst
+                    stage[stage_len] = ClickAction {
+                        slot: dst.menu_index.to_i32()
+                        button: MOUSE_LEFT
+                        kind: marrow.MENU_CLICK_PICKUP
+                        play_sound: false
+                    }
+                    stage_len += 1u64
+                }
+            }
+            j += 1u64
+        }
+        if stage_len > 1u64 {
+            let need_ret: bool = src.count > 0u32
+            let add: u64 = stage_len + (if need_ret { 1u64 } else { 0u64 })
+            if out_len + add > out.len() {
+                return false
+            }
+            let k: u64 = 0u64
+            while k < stage_len {
+                out[out_len] = stage[k]
+                out_len += 1u64
+                k += 1u64
+            }
+            if need_ret {
+                out[out_len] = ClickAction {
+                    slot: src.menu_index.to_i32()
+                    button: MOUSE_LEFT
+                    kind: marrow.MENU_CLICK_PICKUP
+                    play_sound: false
+                }
+                out_len += 1u64
+                origin[ii] = src
+            } else {
+                slot_clear_item(mut src)
+                origin[ii] = src
+            }
+        }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn emit_survival_cycle_sort(
+    mut origin: [SlotSnapshot],
+    n: u64,
+    sorted_ids: [u16],
+    mut src_to_dst: [u16],
+    mut done: [bool],
+    mut orig_empty: [bool],
+    mut cur_empty: [bool],
+    bundles_use_right_click: bool,
+    play_sound: bool,
+    mut out: [ClickAction],
+    mut out_len: u64,
+) -> bool {
+    let i: u64 = 0u64
+    while i < n {
+        src_to_dst[sorted_ids[i].to_u64()] = i.to_u16()
+        i += 1u64
+    }
+    i = 0u64
+    while i < n {
+        done[i] = sorted_ids[i].to_u64() == i
+        let e: bool = slot_is_empty(origin[i])
+        orig_empty[i] = e
+        cur_empty[i] = e
+        i += 1u64
+    }
+
+    i = 0u64
+    while i < n {
+        if done[i] {
+            i += 1u64
+            continue
+        }
+        let src_id: u64 = sorted_ids[i].to_u64()
+        if orig_empty[src_id] {
+            done[i] = true
+            i += 1u64
+            continue
+        }
+        if cur_empty[src_id] {
+            return false
+        }
+
+        // Pick up source stack; `src_id` becomes the empty working slot for this chain.
+        let work_slot: SlotSnapshot = origin[src_id]
+        if !push_click(mut out, mut out_len, work_slot.menu_index.to_i32(), MOUSE_LEFT, play_sound) {
+            return false
+        }
+        let carried: SlotSnapshot = origin[src_id]
+        let cleared: SlotSnapshot = origin[src_id]
+        slot_clear_item(mut cleared)
+        origin[src_id] = cleared
+        cur_empty[src_id] = true
+
+        let dst_id: u64 = i
+        let guard: u64 = 0u64
+        let chain_closed: bool = false
+        while guard <= n {
+            guard += 1u64
+            if done[dst_id] {
+                break
+            }
+            let dst: SlotSnapshot = origin[dst_id]
+            let dst_was_empty: bool = cur_empty[dst_id]
+
+            if !dst_was_empty && slot_same_item_same_components(carried, dst) {
+                if carried.count == dst.count {
+                    // Identical stack and count: keep carrying and jump to dst's target.
+                    done[dst_id] = true
+                    dst_id = src_to_dst[dst_id].to_u64()
+                    continue
+                }
+                let dmax: u32 = slot_max_for_item(dst, carried)
+                if carried.count < dst.count {
+                    // 5-click working-slot swap (requires dst to be full relative to working slot
+                    // and working slot to accept dst).
+                    let wmax: u32 = slot_max_for_item(work_slot, dst)
+                    if !slot_may_place_item(work_slot, dst) || dst.count != wmax || carried.count > dmax {
+                        return false
+                    }
+                    let wm: i32 = work_slot.menu_index.to_i32()
+                    let dm: i32 = dst.menu_index.to_i32()
+                    if !push_click(mut out, mut out_len, wm, MOUSE_LEFT, play_sound) { return false }
+                    if !push_click(mut out, mut out_len, dm, MOUSE_LEFT, play_sound) { return false }
+                    if !push_click(mut out, mut out_len, wm, MOUSE_LEFT, play_sound) { return false }
+                    if !push_click(mut out, mut out_len, dm, MOUSE_LEFT, play_sound) { return false }
+                    if !push_click(mut out, mut out_len, wm, MOUSE_LEFT, play_sound) { return false }
+                    let prev_dst: SlotSnapshot = dst
+                    let new_dst: SlotSnapshot = dst
+                    slot_copy_item_from(mut new_dst, carried)
+                    origin[dst_id] = new_dst
+                    carried = prev_dst
+                    done[dst_id] = true
+                    dst_id = src_to_dst[dst_id].to_u64()
+                    continue
+                }
+                // `carried.count > dst.count`: a single LMB swaps counts iff `carried.count == dmax`.
+                if carried.count != dmax {
+                    return false
+                }
+            }
+
+            // Use RMB when swapping with a bundle on 1.21.2+ servers so it swaps instead of loading.
+            let btn: i32 = if !dst_was_empty
+                && !bundles_use_right_click
+                && (((dst.flags & SLOT_F_IS_BUNDLE) != 0u32) || ((carried.flags & SLOT_F_IS_BUNDLE) != 0u32))
+            {
+                MOUSE_RIGHT
+            } else {
+                MOUSE_LEFT
+            }
+
+            if !push_click(mut out, mut out_len, dst.menu_index.to_i32(), btn, play_sound) {
+                return false
+            }
+            let prev_dst: SlotSnapshot = dst
+            let new_dst: SlotSnapshot = dst
+            slot_copy_item_from(mut new_dst, carried)
+            origin[dst_id] = new_dst
+            done[dst_id] = true
+
+            if dst_was_empty {
+                cur_empty[dst_id] = false
+                slot_clear_item(mut carried)
+                chain_closed = true
+                break
+            }
+            carried = prev_dst
+            dst_id = src_to_dst[dst_id].to_u64()
+        }
+        if !chain_closed || !slot_is_empty(carried) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn push_click(mut out: [ClickAction], mut out_len: u64, slot: i32, button: i32, play_sound: bool) -> bool {
+    if out_len >= out.len() {
+        return false
+    }
+    out[out_len] = ClickAction {
+        slot
+        button
+        kind: marrow.MENU_CLICK_PICKUP
+        play_sound
+    }
+    out_len += 1u64
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn copy_u16(src: [u16], mut dst: [u16], count: u64) {
+    let n: u64 = count
+    if n > src.len() { n = src.len() }
+    if n > dst.len() { n = dst.len() }
+    let i: u64 = 0u64
+    while i < n {
+        dst[i] = src[i]
+        i += 1u64
+    }
+}

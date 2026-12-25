@@ -1,0 +1,1027 @@
+namespace clientsort
+
+// Client `ClassPolicy`, server `ServerClassPolicy`, exact upstream data-string
+// codecs, legacy intermediary class-key upgrade map (21 entries), and
+// `PolicyManager` resolution (exact class+title > exact class > lowest-degree
+// ancestor class).
+
+/// Canonical vanilla class name for player inventory.
+pub const CLS_PLAYER_INVENTORY: str = "net.minecraft.world.entity.player.Inventory"
+/// Canonical vanilla class name for `ChestMenu` (chests, double chests, barrels, chest minecarts).
+pub const CLS_CHEST_MENU: str = "net.minecraft.world.inventory.ChestMenu"
+/// Canonical vanilla class name for `HopperMenu`.
+pub const CLS_HOPPER_MENU: str = "net.minecraft.world.inventory.HopperMenu"
+/// Canonical vanilla class name for `HorseInventoryMenu`.
+pub const CLS_HORSE_MENU: str = "net.minecraft.world.inventory.HorseInventoryMenu"
+/// Canonical vanilla class name for `PlayerEnderChestContainer`.
+pub const CLS_ENDER_CHEST: str = "net.minecraft.world.inventory.PlayerEnderChestContainer"
+/// Canonical vanilla class name for `ShulkerBoxMenu`.
+pub const CLS_SHULKER_BOX_MENU: str = "net.minecraft.world.inventory.ShulkerBoxMenu"
+/// Canonical vanilla class name for `RandomizableContainerBlockEntity`.
+pub const CLS_RANDOMIZABLE_BE: str = "net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity"
+/// Canonical vanilla class name for `DispenserMenu`.
+pub const CLS_DISPENSER_MENU: str = "net.minecraft.world.inventory.DispenserMenu"
+/// Canonical vanilla class name for `FurnaceMenu`.
+pub const CLS_FURNACE_MENU: str = "net.minecraft.world.inventory.FurnaceMenu"
+/// Canonical vanilla class name for `BlastFurnaceMenu`.
+pub const CLS_BLAST_FURNACE_MENU: str = "net.minecraft.world.inventory.BlastFurnaceMenu"
+/// Canonical vanilla class name for `SmokerMenu`.
+pub const CLS_SMOKER_MENU: str = "net.minecraft.world.inventory.SmokerMenu"
+/// Canonical vanilla class name for `CraftingMenu`.
+pub const CLS_CRAFTING_MENU: str = "net.minecraft.world.inventory.CraftingMenu"
+/// Canonical vanilla class name for `InventoryMenu`.
+pub const CLS_INVENTORY_MENU: str = "net.minecraft.world.inventory.InventoryMenu"
+/// Canonical vanilla class name for `MerchantMenu`.
+pub const CLS_MERCHANT_MENU: str = "net.minecraft.world.inventory.MerchantMenu"
+/// Canonical vanilla class name for `BrewingStandMenu`.
+pub const CLS_BREWING_MENU: str = "net.minecraft.world.inventory.BrewingStandMenu"
+/// Canonical vanilla class name for `AnvilMenu`.
+pub const CLS_ANVIL_MENU: str = "net.minecraft.world.inventory.AnvilMenu"
+/// Canonical vanilla class name for `BeaconMenu`.
+pub const CLS_BEACON_MENU: str = "net.minecraft.world.inventory.BeaconMenu"
+/// Canonical vanilla class name for `EnchantmentMenu`.
+pub const CLS_ENCHANTMENT_MENU: str = "net.minecraft.world.inventory.EnchantmentMenu"
+/// Canonical vanilla class name for `GrindstoneMenu`.
+pub const CLS_GRINDSTONE_MENU: str = "net.minecraft.world.inventory.GrindstoneMenu"
+/// Canonical vanilla class name for `LoomMenu`.
+pub const CLS_LOOM_MENU: str = "net.minecraft.world.inventory.LoomMenu"
+/// Canonical vanilla class name for `CartographyTableMenu`.
+pub const CLS_CARTOGRAPHY_MENU: str = "net.minecraft.world.inventory.CartographyTableMenu"
+/// Canonical vanilla class name for `StonecutterMenu`.
+pub const CLS_STONECUTTER_MENU: str = "net.minecraft.world.inventory.StonecutterMenu"
+/// Canonical vanilla class name for `SmithingMenu`.
+pub const CLS_SMITHING_MENU: str = "net.minecraft.world.inventory.SmithingMenu"
+/// Canonical vanilla class name for `CrafterMenu`.
+pub const CLS_CRAFTER_MENU: str = "net.minecraft.world.inventory.CrafterMenu"
+/// Canonical upstream data-format hint string for `ClassPolicy`.
+pub const CLASS_POLICY_FORMAT_HINT: str = "<class>/<title>,(<x,y>)/<0|1>,<sort>,<fill>,<restock>,<transfer>,<auto>/<rev>,(<slots>)"
+/// Maximum number of stored client or server class policies.
+pub const MAX_POLICIES: u64 = 256u64
+/// Maximum number of ignored slot indices per `ClassPolicy`.
+pub const MAX_IGNORED_SLOTS: u64 = 512u64
+
+/// Client-side per-class (and optional per-title) inventory policy matching upstream `ClassPolicy`.
+pub struct ClassPolicy {
+    /// Full container or menu class name (never contains `'/'`).
+    pub class_name: str
+    /// Optional inventory title qualifier (`.None` matches any title).
+    pub inv_title: Option<str>
+    /// Optional custom button-group offset (`.None` inherits `Config.layout_offset`).
+    pub button_offset: Option<Vec2i>
+    /// `true` to anchor from the reference slot edge; `false` to anchor from the menu edge.
+    pub offset_from_slot: bool
+    /// Policy for `Operation.Sort`.
+    pub sort_policy: Policy
+    /// Policy for `Operation.StackFill`.
+    pub stack_fill_policy: Policy
+    /// Policy for `Operation.MatchTransfer`.
+    pub match_transfer_policy: Policy
+    /// Policy for `Operation.Transfer`.
+    pub transfer_policy: Policy
+    /// Optional operation triggered automatically when opening this inventory.
+    pub auto_op: Option<Operation>
+    /// When `true`, directional `auto_op` runs on the opposite side (inward/reversed).
+    pub auto_op_other: bool
+    /// Sorted, deduplicated container-local slot indices excluded from operations.
+    pub ignored_slots: Vec<i32>
+}
+
+/// Server-side per-class acceleration policy matching upstream `ServerClassPolicy`.
+pub struct ServerClassPolicy {
+    /// Full container or menu class name.
+    pub class_name: str
+    /// Whether server-accelerated `collect` and `sort` are allowed.
+    pub sort_enabled: bool
+    /// Whether server-accelerated `stack_fill` is allowed.
+    pub stack_fill_enabled: bool
+    /// Whether server-accelerated `transfer` (and `match_transfer`) are allowed.
+    pub transfer_enabled: bool
+    /// Optional timestamp recorded on the last automatic blacklist edit.
+    pub last_auto_edit_time: str
+    /// Optional diagnostic reason recorded on the last automatic blacklist edit.
+    pub last_auto_edit_reason: str
+}
+
+/// Clones a `ClassPolicy`.
+pub fn class_policy_clone(p: ClassPolicy) -> ClassPolicy {
+    let title: Option<str> = match p.inv_title {
+        .Some(t) => .Some(t.clone()),
+        .None => .None,
+    }
+    let slots: Vec<i32> = Vec.with_capacity<i32>(p.ignored_slots.len())
+    let i: u64 = 0u64
+    while i < p.ignored_slots.len() {
+        slots.push(p.ignored_slots[i])
+        i += 1u64
+    }
+    ClassPolicy {
+        class_name: p.class_name.clone()
+        inv_title: move title
+        button_offset: p.button_offset
+        offset_from_slot: p.offset_from_slot
+        sort_policy: p.sort_policy
+        stack_fill_policy: p.stack_fill_policy
+        match_transfer_policy: p.match_transfer_policy
+        transfer_policy: p.transfer_policy
+        auto_op: p.auto_op
+        auto_op_other: p.auto_op_other
+        ignored_slots: move slots
+    }
+}
+
+/// Returns `true` when two `ClassPolicy` values are equal across all fields.
+pub fn class_policy_eq(a: ClassPolicy, b: ClassPolicy) -> bool {
+    if a.class_name != b.class_name
+        || a.button_offset != b.button_offset
+        || a.offset_from_slot != b.offset_from_slot
+        || a.sort_policy != b.sort_policy
+        || a.stack_fill_policy != b.stack_fill_policy
+        || a.match_transfer_policy != b.match_transfer_policy
+        || a.transfer_policy != b.transfer_policy
+        || a.auto_op != b.auto_op
+        || a.auto_op_other != b.auto_op_other
+        || a.ignored_slots.len() != b.ignored_slots.len()
+    {
+        return false
+    }
+    let title_eq: bool = match a.inv_title {
+        .Some(ta) => match b.inv_title {
+            .Some(tb) => ta == tb,
+            .None => false,
+        },
+        .None => b.inv_title.is_none(),
+    }
+    if !title_eq {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.ignored_slots.len() {
+        if a.ignored_slots[i] != b.ignored_slots[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Clones a `ServerClassPolicy`.
+pub fn server_policy_clone(p: ServerClassPolicy) -> ServerClassPolicy {
+    ServerClassPolicy {
+        class_name: p.class_name.clone()
+        sort_enabled: p.sort_enabled
+        stack_fill_enabled: p.stack_fill_enabled
+        transfer_enabled: p.transfer_enabled
+        last_auto_edit_time: p.last_auto_edit_time.clone()
+        last_auto_edit_reason: p.last_auto_edit_reason.clone()
+    }
+}
+
+/// Returns `true` when two `ServerClassPolicy` values are equal.
+pub fn server_policy_eq(a: ServerClassPolicy, b: ServerClassPolicy) -> bool {
+    a.class_name == b.class_name
+        && a.sort_enabled == b.sort_enabled
+        && a.stack_fill_enabled == b.stack_fill_enabled
+        && a.transfer_enabled == b.transfer_enabled
+        && a.last_auto_edit_time == b.last_auto_edit_time
+        && a.last_auto_edit_reason == b.last_auto_edit_reason
+}
+
+/// Builds a `ClassPolicy` key (`"<class>"` or `"<class>/<title>"`).
+pub fn policy_make_key(class_name: str, inv_title: Option<str>) -> str {
+    if class_name.contains("/") {
+        return class_name.clone()
+    }
+    match inv_title {
+        .Some(t) => "$class_name/$t",
+        .None => class_name.clone(),
+    }
+}
+
+/// Returns the map key of `p`.
+pub fn class_policy_key(p: ClassPolicy) -> str {
+    policy_make_key(p.class_name, p.inv_title)
+}
+
+/// Returns `true` when `key` carries an inventory title suffix (`'/'`).
+@budget(max_heap_allocs: 0)
+pub fn policy_key_has_title(key: str) -> bool {
+    key.contains("/")
+}
+
+/// Splits a policy key into `(class_name, inv_title)` at its first `'/'`.
+pub fn policy_parse_key(key: str) -> (str, Option<str>) {
+    let b: [u8] = key
+    let i: u64 = 0u64
+    while i < b.len() {
+        if b[i] == '/' {
+            let cls: str = slice_to_str(b, 0u64, i)
+            let title: str = slice_to_str(b, i + 1u64, b.len())
+            return (move cls, .Some(move title))
+        }
+        i += 1u64
+    }
+    (key.clone(), .None)
+}
+
+/// Returns the `Policy` for `op` inside `p`.
+@budget(max_heap_allocs: 0)
+pub fn class_policy_for_op(p: ClassPolicy, op: Operation) -> Policy {
+    match op {
+        .Sort => p.sort_policy,
+        .StackFill => p.stack_fill_policy,
+        .MatchTransfer => p.match_transfer_policy,
+        .Transfer => p.transfer_policy,
+    }
+}
+
+/// Returns the effective button offset for `p`, falling back to `default_offset`.
+@budget(max_heap_allocs: 0)
+pub fn class_policy_offset(p: ClassPolicy, default_offset: Vec2i) -> Vec2i {
+    p.button_offset ?? default_offset
+}
+
+/// Returns `true` when `container_slot` is present in `p.ignored_slots` (binary search).
+@budget(max_heap_allocs: 0)
+pub fn class_policy_ignores_slot(p: ClassPolicy, container_slot: i32) -> bool {
+    sorted_i32_contains(p.ignored_slots.view_of(), container_slot)
+}
+
+/// Binary search on a sorted, deduplicated `[i32]` slice.
+@budget(max_heap_allocs: 0)
+pub fn sorted_i32_contains(xs: [i32], target: i32) -> bool {
+    let lo: u64 = 0u64
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let v: i32 = xs[mid]
+        if v == target {
+            return true
+        } else if v < target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+/// Inserts `val` into a sorted, deduplicated `Vec<i32>` (bounded by `MAX_IGNORED_SLOTS`).
+pub fn sorted_i32_insert(mut xs: Vec<i32>, val: i32) {
+    if val < 0i32 || sorted_i32_contains(xs.view_of(), val) || xs.len() >= MAX_IGNORED_SLOTS {
+        return
+    }
+    xs.push(val)
+    let i: u64 = xs.len() - 1u64
+    while i > 0u64 && xs[i - 1u64] > xs[i] {
+        let tmp: i32 = xs[i - 1u64]
+        xs[i - 1u64] = xs[i]
+        xs[i] = tmp
+        i -= 1u64
+    }
+}
+
+/// Removes `val` from a sorted `Vec<i32>` if present; returns `true` when removed.
+pub fn sorted_i32_remove(mut xs: Vec<i32>, val: i32) -> bool {
+    let n: u64 = xs.len()
+    let i: u64 = 0u64
+    while i < n {
+        if xs[i] == val {
+            let j: u64 = i
+            while j + 1u64 < n {
+                xs[j] = xs[j + 1u64]
+                j += 1u64
+            }
+            let _ = try { xs.pop()? } catch { NotFound { .. } => 0i32 }
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Toggles `val` inside a sorted, deduplicated `Vec<i32>`.
+pub fn sorted_i32_toggle(mut xs: Vec<i32>, val: i32) {
+    if !sorted_i32_remove(mut xs, val) {
+        sorted_i32_insert(mut xs, val)
+    }
+}
+
+/// Sorts and deduplicates a `Vec<i32>` in place, dropping negative entries and capping at `MAX_IGNORED_SLOTS`.
+pub fn sorted_i32_normalize(mut xs: Vec<i32>) {
+    let clean: Vec<i32> = Vec.with_capacity<i32>(xs.len())
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] >= 0i32 {
+            sorted_i32_insert(mut clean, xs[i])
+        }
+        i += 1u64
+    }
+    xs = move clean
+}
+
+/// Upgrades legacy pre-26.x Fabric intermediary class names (all 21 upstream entries) to 26.4.1 names.
+pub fn upgrade_legacy_class_name(name: str) -> str {
+    if name == "net.minecraft.class_1661" { return CLS_PLAYER_INVENTORY.clone() }
+    if name == "net.minecraft.class_1704" { return CLS_BEACON_MENU.clone() }
+    if name == "net.minecraft.class_1706" { return CLS_ANVIL_MENU.clone() }
+    if name == "net.minecraft.class_1707" { return CLS_CHEST_MENU.clone() }
+    if name == "net.minecraft.class_1708" { return CLS_BREWING_MENU.clone() }
+    if name == "net.minecraft.class_1715" { return "net.minecraft.world.inventory.TransientCraftingContainer".clone() }
+    if name == "net.minecraft.class_1716" { return CLS_DISPENSER_MENU.clone() }
+    if name == "net.minecraft.class_1718" { return CLS_ENCHANTMENT_MENU.clone() }
+    if name == "net.minecraft.class_1722" { return CLS_HOPPER_MENU.clone() }
+    if name == "net.minecraft.class_1724" { return CLS_HORSE_MENU.clone() }
+    if name == "net.minecraft.class_1726" { return CLS_LOOM_MENU.clone() }
+    if name == "net.minecraft.class_1730" { return CLS_ENDER_CHEST.clone() }
+    if name == "net.minecraft.class_1733" { return CLS_SHULKER_BOX_MENU.clone() }
+    if name == "net.minecraft.class_2621" { return CLS_RANDOMIZABLE_BE.clone() }
+    if name == "net.minecraft.class_3705" { return CLS_BLAST_FURNACE_MENU.clone() }
+    if name == "net.minecraft.class_3706" { return CLS_SMOKER_MENU.clone() }
+    if name == "net.minecraft.class_3803" { return CLS_GRINDSTONE_MENU.clone() }
+    if name == "net.minecraft.class_3858" { return CLS_FURNACE_MENU.clone() }
+    if name == "net.minecraft.class_3910" { return CLS_CARTOGRAPHY_MENU.clone() }
+    if name == "net.minecraft.class_3971" { return CLS_STONECUTTER_MENU.clone() }
+    if name == "net.minecraft.class_4862" { return CLS_SMITHING_MENU.clone() }
+    name.clone()
+}
+
+/// Maps a registered vanilla `MenuType` `xxh64("ns:path", 0)` hash to its canonical `26.4.1` menu class name.
+pub fn vanilla_menu_class_for_type_hash(h: u64) -> Option<str> {
+    if h == 0u64 { return .None }
+    if h == std.hash.xxh64("minecraft:generic_9x1", 0u64)
+        || h == std.hash.xxh64("minecraft:generic_9x2", 0u64)
+        || h == std.hash.xxh64("minecraft:generic_9x3", 0u64)
+        || h == std.hash.xxh64("minecraft:generic_9x4", 0u64)
+        || h == std.hash.xxh64("minecraft:generic_9x5", 0u64)
+        || h == std.hash.xxh64("minecraft:generic_9x6", 0u64)
+    {
+        return .Some(CLS_CHEST_MENU.clone())
+    }
+    if h == std.hash.xxh64("minecraft:generic_3x3", 0u64) { return .Some(CLS_DISPENSER_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:crafter_3x3", 0u64) { return .Some(CLS_CRAFTER_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:anvil", 0u64) { return .Some(CLS_ANVIL_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:beacon", 0u64) { return .Some(CLS_BEACON_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:blast_furnace", 0u64) { return .Some(CLS_BLAST_FURNACE_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:brewing_stand", 0u64) { return .Some(CLS_BREWING_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:crafting", 0u64) { return .Some(CLS_CRAFTING_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:enchantment", 0u64) { return .Some(CLS_ENCHANTMENT_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:furnace", 0u64) { return .Some(CLS_FURNACE_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:grindstone", 0u64) { return .Some(CLS_GRINDSTONE_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:hopper", 0u64) { return .Some(CLS_HOPPER_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:loom", 0u64) { return .Some(CLS_LOOM_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:merchant", 0u64) { return .Some(CLS_MERCHANT_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:shulker_box", 0u64) { return .Some(CLS_SHULKER_BOX_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:smithing", 0u64) { return .Some(CLS_SMITHING_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:smoker", 0u64) { return .Some(CLS_SMOKER_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:cartography_table", 0u64) { return .Some(CLS_CARTOGRAPHY_MENU.clone()) }
+    if h == std.hash.xxh64("minecraft:stonecutter", 0u64) { return .Some(CLS_STONECUTTER_MENU.clone()) }
+    .None
+}
+
+/// Returns `true` if `class_name` is a syntactically valid Java/Marrow class or menu policy key.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_policy_class_name(class_name: str) -> bool {
+    let b: [u8] = class_name
+    if b.len() == 0u64 || b.len() > 256u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c: u8 = b[i]
+        let ok: bool = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '.'
+            || c == '_'
+            || c == '$'
+            || c == ':'
+            || c == '-'
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Serializes `p` in exact upstream `ClassPolicy.DATA_FORMAT`:
+/// `<class>/<title>,(<x,y>)/<0|1>,<sort>,<fill>,<restock>,<transfer>,<auto>/<rev>,(<slots>)`.
+pub fn class_policy_to_data_string(p: ClassPolicy) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(p.class_name.len() + 64u64)
+    b.push_str(p.class_name)
+    b.push_byte('/')
+    if p.inv_title is .Some(t) {
+        b.push_str(t)
+    }
+    b.push_str(",(")
+    if p.button_offset is .Some(off) {
+        b.push_i64(off.x.to_i64())
+        b.push_byte(',')
+        b.push_i64(off.y.to_i64())
+    }
+    b.push_str(")/")
+    b.push_byte(if p.offset_from_slot { '1' } else { '0' })
+    b.push_byte(',')
+    b.push_byte(policy_to_digit(p.sort_policy))
+    b.push_byte(',')
+    b.push_byte(policy_to_digit(p.stack_fill_policy))
+    b.push_byte(',')
+    b.push_byte(policy_to_digit(p.match_transfer_policy))
+    b.push_byte(',')
+    b.push_byte(policy_to_digit(p.transfer_policy))
+    b.push_byte(',')
+    let auto_code: u8 = match p.auto_op {
+        .None => '0',
+        .Some(op) => '1' + op_to_u32(op).to_u8(),
+    }
+    b.push_byte(auto_code)
+    b.push_byte('/')
+    b.push_byte(if p.auto_op_other { '1' } else { '0' })
+    b.push_str(",(")
+    let i: u64 = 0u64
+    while i < p.ignored_slots.len() {
+        if i > 0u64 {
+            b.push_byte(',')
+        }
+        b.push_i64(p.ignored_slots[i].to_i64())
+        i += 1u64
+    }
+    b.push_byte(')')
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// Parses a `ClassPolicy` from exact upstream `DATA_FORMAT`, returning `.None` on any syntax error.
+///
+/// Parses from the right for the fixed tail so titles containing commas or parentheses
+/// round-trip cleanly (matching upstream's reluctant `(.+?)?` regex).
+pub fn class_policy_from_data_string(raw_in: str) -> Option<ClassPolicy> {
+    let trimmed: str = raw_in.trim()
+    let b: [u8] = trimmed
+    let n: u64 = b.len()
+    if n < 20u64 || n > 4096u64 {
+        return .None
+    }
+    // Reject control bytes.
+    let ci: u64 = 0u64
+    while ci < n {
+        if b[ci] < 0x20u8 || b[ci] == 0x7Fu8 {
+            return .None
+        }
+        ci += 1u64
+    }
+    // 1. Trailing `,(<slots>)`
+    if b[n - 1u64] != ')' {
+        return .None
+    }
+    let slots_open: u64 = find_last_byte(b, n - 1u64, '(')
+    if slots_open == n || slots_open == 0u64 || b[slots_open - 1u64] != ',' {
+        return .None
+    }
+    let .Some(ignored) = parse_ignored_slots(b, slots_open + 1u64, n - 1u64) else {
+        return .None
+    }
+    // 2. Fixed 14-byte middle ending right before `,(<slots>)`:
+    //    `)/F,S,K,M,T,A/R` -> 15 bytes ending at `mid_end = slots_open - 1`
+    let mid_end: u64 = slots_open - 1u64
+    if mid_end < 15u64 {
+        return .None
+    }
+    let m: u64 = mid_end - 15u64
+    if b[m] != ')'
+        || b[m + 1u64] != '/'
+        || (b[m + 2u64] != '0' && b[m + 2u64] != '1')
+        || b[m + 3u64] != ','
+        || b[m + 5u64] != ','
+        || b[m + 7u64] != ','
+        || b[m + 9u64] != ','
+        || b[m + 11u64] != ','
+        || b[m + 13u64] != '/'
+        || (b[m + 14u64] != '0' && b[m + 14u64] != '1')
+    {
+        return .None
+    }
+    let offset_from_slot: bool = b[m + 2u64] == '1'
+    let .Some(sort_p) = policy_from_digit(b[m + 4u64]) else { return .None }
+    let .Some(fill_p) = policy_from_digit(b[m + 6u64]) else { return .None }
+    let .Some(match_p) = policy_from_digit(b[m + 8u64]) else { return .None }
+    let .Some(xfer_p) = policy_from_digit(b[m + 10u64]) else { return .None }
+    let auto_b: u8 = b[m + 12u64]
+    if auto_b < '0' || auto_b > '4' {
+        return .None
+    }
+    let auto_op: Option<Operation> = if auto_b == '0' {
+        .None
+    } else {
+        op_from_u32((auto_b - '1').to_u32())
+    }
+    let auto_op_other: bool = b[m + 14u64] == '1'
+
+    // 3. Offset `,(x,y)` or `,()` ending at `m` (the `)`)
+    let off_open: u64 = find_last_byte(b, m, '(')
+    if off_open == n || off_open == 0u64 || b[off_open - 1u64] != ',' {
+        return .None
+    }
+    let button_offset: Option<Vec2i> = if off_open + 1u64 == m {
+        .None
+    } else {
+        let .Some(v) = parse_offset_pair(b, off_open + 1u64, m) else { return .None }
+        .Some(v)
+    }
+
+    // 4. Prefix `<class>/<title>` in `0..(off_open - 1)`
+    let head_end: u64 = off_open - 1u64
+    let slash: u64 = find_first_byte(b, 0u64, head_end, '/')
+    if slash == head_end || slash == 0u64 {
+        return .None
+    }
+    let raw_cls: str = slice_to_str(b, 0u64, slash)
+    if !is_valid_policy_class_name(raw_cls) {
+        return .None
+    }
+    let cls: str = upgrade_legacy_class_name(raw_cls)
+    let inv_title: Option<str> = if slash + 1u64 < head_end {
+        if head_end - (slash + 1u64) > 256u64 {
+            return .None
+        }
+        .Some(slice_to_str(b, slash + 1u64, head_end))
+    } else {
+        .None
+    }
+
+    .Some(ClassPolicy {
+        class_name: move cls
+        inv_title: move inv_title
+        button_offset
+        offset_from_slot
+        sort_policy: sort_p
+        stack_fill_policy: fill_p
+        match_transfer_policy: match_p
+        transfer_policy: xfer_p
+        auto_op
+        auto_op_other
+        ignored_slots: move ignored
+    })
+}
+
+/// Serializes `p` in exact upstream `ServerClassPolicy.DATA_FORMAT` (`<class>,<0|1>,<0|1>,<0|1>`).
+pub fn server_policy_to_data_string(p: ServerClassPolicy) -> str {
+    let s: u32 = if p.sort_enabled { 1u32 } else { 0u32 }
+    let f: u32 = if p.stack_fill_enabled { 1u32 } else { 0u32 }
+    let t: u32 = if p.transfer_enabled { 1u32 } else { 0u32 }
+    "${p.class_name},$s,$f,$t"
+}
+
+/// Parses a `ServerClassPolicy` from exact upstream `DATA_FORMAT` (`<class>,<0|1>,<0|1>,<0|1>`).
+pub fn server_policy_from_data_string(raw_in: str) -> Option<ServerClassPolicy> {
+    let trimmed: str = raw_in.trim()
+    let b: [u8] = trimmed
+    let n: u64 = b.len()
+    if n < 7u64 || n > 300u64 {
+        return .None
+    }
+    let t: u64 = n - 6u64
+    if b[t] != ','
+        || (b[t + 1u64] != '0' && b[t + 1u64] != '1')
+        || b[t + 2u64] != ','
+        || (b[t + 3u64] != '0' && b[t + 3u64] != '1')
+        || b[t + 4u64] != ','
+        || (b[t + 5u64] != '0' && b[t + 5u64] != '1')
+    {
+        return .None
+    }
+    let raw_cls: str = slice_to_str(b, 0u64, t)
+    if !is_valid_policy_class_name(raw_cls) {
+        return .None
+    }
+    .Some(ServerClassPolicy {
+        class_name: upgrade_legacy_class_name(raw_cls)
+        sort_enabled: b[t + 1u64] == '1'
+        stack_fill_enabled: b[t + 3u64] == '1'
+        transfer_enabled: b[t + 5u64] == '1'
+        last_auto_edit_time: ""
+        last_auto_edit_reason: ""
+    })
+}
+
+/// Returns the 11 upstream default client `ClassPolicy` entries, sorted by key.
+pub fn default_class_policies() -> Vec<ClassPolicy> {
+    let out: Vec<ClassPolicy> = Vec.with_capacity<ClassPolicy>(11u64)
+    out.push(make_default_cp(CLS_PLAYER_INVENTORY, .KeybindButton, .Keybind, .KeybindButton, .KeybindButton))
+    out.push(make_default_cp(CLS_CHEST_MENU, .KeybindButton, .KeybindButton, .KeybindButton, .KeybindButton))
+    out.push(make_default_cp(CLS_HOPPER_MENU, .Keybind, .Keybind, .KeybindButton, .KeybindButton))
+    out.push(make_default_cp(CLS_HORSE_MENU, .KeybindButton, .Keybind, .Keybind, .KeybindButton))
+    out.push(make_default_cp(CLS_ENDER_CHEST, .KeybindButton, .KeybindButton, .KeybindButton, .KeybindButton))
+    out.push(make_default_cp(CLS_SHULKER_BOX_MENU, .KeybindButton, .KeybindButton, .KeybindButton, .KeybindButton))
+    out.push(make_default_cp(CLS_RANDOMIZABLE_BE, .KeybindButton, .KeybindButton, .KeybindButton, .KeybindButton))
+    out.push(make_default_cp("com.simibubi.create.content.equipment.toolbox.ToolboxMenu", .None, .None, .None, .None))
+    out.push(make_default_cp("com.tiviacz.travelersbackpack.inventory.menu.BackpackSettingsMenu", .None, .None, .None, .None))
+    out.push(make_default_cp("com.tom.storagemod.menu.CraftingTerminalMenu", .None, .None, .None, .None))
+    out.push(make_default_cp("com.tom.storagemod.menu.StorageTerminalMenu", .None, .None, .None, .None))
+    sort_class_policies(mut out)
+    out
+}
+
+/// Returns the 4 upstream default `ServerClassPolicy` entries, sorted by class name.
+pub fn default_server_class_policies() -> Vec<ServerClassPolicy> {
+    let out: Vec<ServerClassPolicy> = Vec.with_capacity<ServerClassPolicy>(4u64)
+    out.push(make_default_scp("com.simibubi.create.content.equipment.toolbox.ToolboxMenu", false, false, false))
+    out.push(make_default_scp("com.tiviacz.travelersbackpack.inventory.menu.BackpackSettingsMenu", false, false, false))
+    out.push(make_default_scp("com.tom.storagemod.menu.CraftingTerminalMenu", false, false, false))
+    out.push(make_default_scp("com.tom.storagemod.menu.StorageTerminalMenu", false, false, false))
+    sort_server_policies(mut out)
+    out
+}
+
+/// Returns the upstream default `screenClassBlacklist`.
+pub fn default_screen_blacklist() -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(1u64)
+    out.push("com.simibubi.create.content.logistics.stockTicker.StockKeeperCategoryScreen".clone())
+    out
+}
+
+/// Inserts or replaces a `ClassPolicy` by key, keeping the list sorted and capped at `MAX_POLICIES`.
+pub fn upsert_class_policy(mut policies: Vec<ClassPolicy>, move entry: ClassPolicy) {
+    entry.class_name = upgrade_legacy_class_name(entry.class_name)
+    if !is_valid_policy_class_name(entry.class_name) {
+        return
+    }
+    sorted_i32_normalize(mut entry.ignored_slots)
+    let key: str = class_policy_key(entry)
+    let i: u64 = 0u64
+    while i < policies.len() {
+        if class_policy_key(policies[i]) == key {
+            policies[i] = move entry
+            return
+        }
+        i += 1u64
+    }
+    if policies.len() >= MAX_POLICIES {
+        return
+    }
+    policies.push(move entry)
+    sort_class_policies(mut policies)
+}
+
+/// Removes the `ClassPolicy` at `idx` if in range.
+pub fn remove_class_policy_at(mut policies: Vec<ClassPolicy>, idx: u64) -> bool {
+    let n: u64 = policies.len()
+    if idx >= n {
+        return false
+    }
+    let out: Vec<ClassPolicy> = Vec.with_capacity<ClassPolicy>(n - 1u64)
+    let i: u64 = 0u64
+    while i < n {
+        if i != idx {
+            out.push(class_policy_clone(policies[i]))
+        }
+        i += 1u64
+    }
+    policies = move out
+    true
+}
+
+/// Finds the index of an exact `ClassPolicy` key.
+pub fn find_class_policy_by_key(policies: [ClassPolicy], key: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < policies.len() {
+        if class_policy_key(policies[i]) == key {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds the best exact-class `ClassPolicy` index (preferring matching `inv_title` over untitled).
+@budget(max_heap_allocs: 0)
+pub fn find_class_policy_exact(policies: [ClassPolicy], class_name: str, inv_title: str) -> Option<u64> {
+    let primary: Option<u64> = .None
+    let secondary: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < policies.len() {
+        if policies[i].class_name == class_name {
+            match policies[i].inv_title {
+                .Some(t) => {
+                    if t == inv_title {
+                        primary = .Some(i)
+                    }
+                },
+                .None => {
+                    secondary = .Some(i)
+                },
+            }
+        }
+        i += 1u64
+    }
+    if primary.is_some() { primary } else { secondary }
+}
+
+/// Resolves the lowest-degree matching `ClassPolicy` index for `class_name`, checking
+/// `ancestors` ordered from most-specific superclass to least-specific (plus known vanilla
+/// `RandomizableContainerBlockEntity` subclasses when `ancestors` is empty).
+@budget(max_heap_allocs: 0)
+pub fn resolve_class_policy(
+    policies: [ClassPolicy],
+    class_name: str,
+    ancestors: [str],
+    inv_title: str,
+) -> Option<u64> {
+    if class_name.is_empty() {
+        return .None
+    }
+    let exact: Option<u64> = find_class_policy_exact(policies, class_name, inv_title)
+    if exact.is_some() {
+        return exact
+    }
+    let i: u64 = 0u64
+    while i < ancestors.len() {
+        let hit: Option<u64> = find_class_policy_exact(policies, ancestors[i], inv_title)
+        if hit.is_some() {
+            return hit
+        }
+        i += 1u64
+    }
+    if is_vanilla_randomizable_be(class_name) {
+        return find_class_policy_exact(policies, CLS_RANDOMIZABLE_BE, inv_title)
+    }
+    .None
+}
+
+/// Returns `true` for vanilla `26.4.1` `RandomizableContainerBlockEntity` subclasses.
+@budget(max_heap_allocs: 0)
+pub fn is_vanilla_randomizable_be(class_name: str) -> bool {
+    class_name == "net.minecraft.world.level.block.entity.ChestBlockEntity"
+        || class_name == "net.minecraft.world.level.block.entity.TrappedChestBlockEntity"
+        || class_name == "net.minecraft.world.level.block.entity.BarrelBlockEntity"
+        || class_name == "net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity"
+        || class_name == "net.minecraft.world.level.block.entity.DispenserBlockEntity"
+        || class_name == "net.minecraft.world.level.block.entity.DropperBlockEntity"
+        || class_name == "net.minecraft.world.level.block.entity.HopperBlockEntity"
+        || class_name == "net.minecraft.world.level.block.entity.CrafterBlockEntity"
+}
+
+/// Returns `true` when `screen_class` appears in `blacklist` (case-insensitive, matching upstream).
+@budget(max_heap_allocs: 0)
+pub fn is_screen_blacklisted(blacklist: [str], screen_class: str) -> bool {
+    if screen_class.is_empty() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < blacklist.len() {
+        if ascii_eq_ci(blacklist[i], screen_class) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Resolves whether `op` is allowed by `ServerClassPolicy` for `class_name` (and ordered `ancestors`).
+@budget(max_heap_allocs: 0)
+pub fn server_policy_allows(
+    policies: [ServerClassPolicy],
+    class_name: str,
+    ancestors: [str],
+    op: Operation,
+) -> bool {
+    if class_name.is_empty() {
+        return false
+    }
+    let idx: Option<u64> = find_server_policy_exact(policies, class_name)
+    let hit: Option<u64> = if idx.is_some() {
+        idx
+    } else {
+        let found: Option<u64> = .None
+        let i: u64 = 0u64
+        while i < ancestors.len() {
+            let a: Option<u64> = find_server_policy_exact(policies, ancestors[i])
+            if a.is_some() {
+                found = a
+                break
+            }
+            i += 1u64
+        }
+        if found.is_none() && is_vanilla_randomizable_be(class_name) {
+            find_server_policy_exact(policies, CLS_RANDOMIZABLE_BE)
+        } else {
+            found
+        }
+    }
+    let .Some(k) = hit else { return true }
+    match op {
+        .Sort => policies[k].sort_enabled,
+        .StackFill => policies[k].stack_fill_enabled,
+        .MatchTransfer => policies[k].transfer_enabled,
+        .Transfer => policies[k].transfer_enabled,
+    }
+}
+
+/// Merges an auto-blacklist or updated `ServerClassPolicy` using upstream AND-merge (`setFrom`).
+pub fn merge_server_policy(
+    mut policies: Vec<ServerClassPolicy>,
+    class_name: str,
+    sort_enabled: bool,
+    stack_fill_enabled: bool,
+    transfer_enabled: bool,
+    edit_time: str,
+    reason: str,
+) {
+    let cls: str = upgrade_legacy_class_name(class_name)
+    if !is_valid_policy_class_name(cls) {
+        return
+    }
+    if find_server_policy_exact(policies.view_of(), cls) is .Some(i) {
+        policies[i].sort_enabled = policies[i].sort_enabled && sort_enabled
+        policies[i].stack_fill_enabled = policies[i].stack_fill_enabled && stack_fill_enabled
+        policies[i].transfer_enabled = policies[i].transfer_enabled && transfer_enabled
+        policies[i].last_auto_edit_time = edit_time.clone()
+        policies[i].last_auto_edit_reason = reason.clone()
+        return
+    }
+    if policies.len() >= MAX_POLICIES {
+        return
+    }
+    policies.push(ServerClassPolicy {
+        class_name: move cls
+        sort_enabled
+        stack_fill_enabled
+        transfer_enabled
+        last_auto_edit_time: edit_time.clone()
+        last_auto_edit_reason: reason.clone()
+    })
+    sort_server_policies(mut policies)
+}
+
+/// Sorts `policies` in ascending lexicographic order of `class_policy_key`.
+pub fn sort_class_policies(mut policies: Vec<ClassPolicy>) {
+    let n: u64 = policies.len()
+    let i: u64 = 1u64
+    while i < n {
+        let j: u64 = i
+        while j > 0u64 {
+            let ka: str = class_policy_key(policies[j - 1u64])
+            let kb: str = class_policy_key(policies[j])
+            if str_cmp(ka, kb) <= 0i32 {
+                break
+            }
+            let tmp: ClassPolicy = class_policy_clone(policies[j - 1u64])
+            policies[j - 1u64] = class_policy_clone(policies[j])
+            policies[j] = move tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Sorts `policies` in ascending lexicographic order of `class_name`.
+pub fn sort_server_policies(mut policies: Vec<ServerClassPolicy>) {
+    let n: u64 = policies.len()
+    let i: u64 = 1u64
+    while i < n {
+        let j: u64 = i
+        while j > 0u64 && str_cmp(policies[j - 1u64].class_name, policies[j].class_name) > 0i32 {
+            let tmp: ServerClassPolicy = server_policy_clone(policies[j - 1u64])
+            policies[j - 1u64] = server_policy_clone(policies[j])
+            policies[j] = move tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_server_policy_exact(policies: [ServerClassPolicy], class_name: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < policies.len() {
+        if policies[i].class_name == class_name {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn make_default_cp(cls: str, s: Policy, f: Policy, m: Policy, t: Policy) -> ClassPolicy {
+    ClassPolicy {
+        class_name: cls.clone()
+        inv_title: .None
+        button_offset: .None
+        offset_from_slot: false
+        sort_policy: s
+        stack_fill_policy: f
+        match_transfer_policy: m
+        transfer_policy: t
+        auto_op: .None
+        auto_op_other: false
+        ignored_slots: Vec.new<i32>()
+    }
+}
+
+priv fn make_default_scp(cls: str, s: bool, f: bool, t: bool) -> ServerClassPolicy {
+    ServerClassPolicy {
+        class_name: cls.clone()
+        sort_enabled: s
+        stack_fill_enabled: f
+        transfer_enabled: t
+        last_auto_edit_time: ""
+        last_auto_edit_reason: ""
+    }
+}
+
+priv fn slice_to_str(b: [u8], lo: u64, hi: u64) -> str {
+    if hi <= lo || hi > b.len() {
+        return ""
+    }
+    try { std.text.from_utf8_slice(b[lo..hi])? } catch { std.Malformed { .. } => "" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_first_byte(b: [u8], lo: u64, hi: u64, target: u8) -> u64 {
+    let i: u64 = lo
+    while i < hi {
+        if b[i] == target {
+            return i
+        }
+        i += 1u64
+    }
+    hi
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_last_byte(b: [u8], before: u64, target: u8) -> u64 {
+    let i: u64 = before
+    while i > 0u64 {
+        i -= 1u64
+        if b[i] == target {
+            return i
+        }
+    }
+    b.len()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_i32_9(b: [u8], lo: u64, hi: u64, allow_neg: bool) -> Option<i32> {
+    if hi <= lo {
+        return .None
+    }
+    let p: u64 = lo
+    let neg: bool = false
+    if b[p] == '-' {
+        if !allow_neg {
+            return .None
+        }
+        neg = true
+        p += 1u64
+    }
+    let digits: u64 = hi - p
+    if digits == 0u64 || digits > 9u64 {
+        return .None
+    }
+    let acc: i64 = 0i64
+    while p < hi {
+        let c: u8 = b[p]
+        if c < '0' || c > '9' {
+            return .None
+        }
+        acc = acc * 10i64 + (c - '0').to_i64()
+        p += 1u64
+    }
+    if neg {
+        .Some((0i64 - acc).to_i32())
+    } else {
+        .Some(acc.to_i32())
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_offset_pair(b: [u8], lo: u64, hi: u64) -> Option<Vec2i> {
+    let comma: u64 = find_first_byte(b, lo, hi, ',')
+    if comma == hi {
+        return .None
+    }
+    let .Some(x) = parse_i32_9(b, lo, comma, true) else { return .None }
+    let .Some(y) = parse_i32_9(b, comma + 1u64, hi, true) else { return .None }
+    .Some(Vec2i { x, y })
+}
+
+priv fn parse_ignored_slots(b: [u8], lo: u64, hi: u64) -> Option<Vec<i32>> {
+    let out: Vec<i32> = Vec.new<i32>()
+    if lo == hi {
+        return .Some(move out)
+    }
+    let p: u64 = lo
+    while p <= hi {
+        let comma: u64 = find_first_byte(b, p, hi, ',')
+        let .Some(v) = parse_i32_9(b, p, comma, false) else { return .None }
+        sorted_i32_insert(mut out, v)
+        if comma == hi {
+            break
+        }
+        p = comma + 1u64
+        if p == hi {
+            // Trailing comma is invalid in upstream `DATA_PATTERN`.
+            return .None
+        }
+    }
+    .Some(move out)
+}

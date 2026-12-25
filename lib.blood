@@ -1,0 +1,1246 @@
+namespace clientsort
+
+// Unofficial Marrow port of TerminalMC/ClientSort (v3.106.0+26.4.1, Apache-2.0)
+// for standalone vanilla Minecraft 26.4.1.
+//
+// All mutable runtime state is boxed behind `std.Box<LiveState>` inside
+// `marrow.StateLease` so hook stack frames stay tiny on the 1 MiB Windows JVM
+// render thread.
+//
+// Wired against Marrow Pillar A (`snap-37aa786a`, SDK 0.3.6+):
+// - Live inline 13x13 trigger buttons, `SelectorScreen`, `EditorScreen`, debug
+//   overlay, and warning overlay anchored strictly to `Ui.menu_screen_info` and
+//   `Ui.menu_slot_meta` (zero hardcoded vanilla slot pixel tables).
+// - Live `HOOK_SCREEN_MOUSE` (`.ScreenMouse`) for trigger-button LMB/RMB,
+//   middle-click sort, outside-click throw blocking while `operating`, and
+//   `EditorScreen` click-drag + slot-ignore toggling.
+// - Live `MenuWrite.menu_click` dispatch for survival `Sort`, `StackFill`,
+//   `MatchTransfer` (Restock), and `Transfer` (plus `MarrowScreen` slots).
+// - Remaining core gaps (`GAP-CS-1..10`, see `PARITY.md`) fail closed without
+//   faking creative search-tab order, tooltip/dye metadata, server-side
+//   `AbstractContainerMenu` mutation, client UI sounds, or `TBL_KEYBIND`.
+
+/// Parsed `/clientsort` client-side command (matches upstream `client/command/Commands.java`).
+@derive(Copy, Eq)
+pub enum ClientCmd {
+    /// Not a bare `/clientsort` command (or has subcommand args that fall through to the server).
+    PassThrough
+    /// Bare `/clientsort` (or `/clientsort config`): open the native 7-tab `ConfigScreen`.
+    OpenConfig
+}
+
+/// Parsed `/clientsort` server-side command (matches upstream `command/Commands.java`).
+@derive(Copy, Eq)
+pub enum ServerCmd {
+    /// Not a `/clientsort` server command.
+    Ignore
+    /// `/clientsort reload` (requires `perm_level >= 2`, `LEVEL_GAMEMASTERS`).
+    Reload
+    /// Unknown `/clientsort <arg>` subcommand.
+    Unknown
+}
+
+/// Heap-boxed resident state anchored in `marrow.StateLease<std.Box<LiveState>>`.
+pub struct LiveState {
+    /// Active client configuration.
+    pub config: Config
+    /// Active server configuration (`server.*` keys in `config/clientsort.bcfg`).
+    pub server_config: ServerConfig
+    /// Non-persistent debug toggle (matches upstream `ClientSort.debugEnabled`).
+    pub debug_enabled: bool
+    /// Cached localized UI strings.
+    pub labels: Labels
+    /// Cached `minecraft:item` raw ID lookup table.
+    pub raw_ids: RawIdCache
+    /// Cached override-item, tag, and sound-event hashes.
+    pub overrides: OverrideCache
+    /// Session-only 7-tab configuration screen state (never persisted).
+    pub cfg_screen: ConfigScreenState
+    /// Countdown ticks to open `CONFIG_SCREEN_ID` once `ChatScreen` or a container closes (never persisted).
+    pub pending_open_ticks: u8
+    /// Session-only `SelectorScreen` / `EditorScreen` state (never persisted).
+    pub editor: EditorState
+    /// Rate-limited client click queue and 2-slot follow-up op queue.
+    pub queue: InteractionQueue
+    /// Pitch-ramping, cooldown-gated sound tracker.
+    pub sound: SoundTracker
+    /// Scheduled `autoOp` triggers for the open container screen.
+    pub auto_ops: AutoOpScheduler
+    /// Transient centered warning overlay message.
+    pub overlay_msg: OverlayMessage
+    /// Client-side server-acceleration handshake and pending S2C replies.
+    pub client_net: ClientNetState
+    /// Server-side per-player C2S rate limiter.
+    pub rate_limiter: ServerRateLimiter
+    /// Pre-allocated scratch buffers for zero-alloc sorting and planning.
+    pub scratch: EngineScratch
+    /// Reusable live container-screen snapshot and layout buffers.
+    pub menu_buf: LiveMenuBuf
+    /// Last observed open menu state (for clearing queues on close/change).
+    pub last_menu_open: bool
+    /// Last observed `container_id`.
+    pub last_container_id: i32
+    /// Last observed monotonic `screen_gen`.
+    pub last_screen_gen: u64
+    /// Previous `Escape` key state for edge-triggered `Escape`.
+    pub prev_esc_down: bool
+    /// Reusable packet receive buffer (heap-allocated to keep hook stacks tiny).
+    pub net_rx_buf: Vec<u8>
+}
+
+/// Constructs a fresh `LiveState` with upstream defaults.
+pub fn live_state_new() -> LiveState {
+    let cfg: Config = config_default()
+    let ov: OverrideCache = override_cache_new()
+    override_cache_rebuild(mut ov, cfg)
+    LiveState {
+        config: move cfg
+        server_config: server_config_default()
+        debug_enabled: false
+        labels: labels_default()
+        raw_ids: raw_id_cache_new()
+        overrides: move ov
+        cfg_screen: config_screen_new()
+        pending_open_ticks: 0u8
+        editor: editor_state_new()
+        queue: interaction_queue_new()
+        sound: sound_tracker_new()
+        auto_ops: auto_op_scheduler_new()
+        overlay_msg: overlay_message_new()
+        client_net: client_net_state_new()
+        rate_limiter: rate_limiter_new()
+        scratch: engine_scratch_new()
+        menu_buf: live_menu_buf_new()
+        last_menu_open: false
+        last_container_id: 0i32
+        last_screen_gen: 0u64
+        prev_esc_down: false
+        net_rx_buf: Vec.filled<u8>(NET_MAX_PACKET_BYTES, 0u8)
+    }
+}
+
+priv fn claim_state() -> Option<marrow.StateLease<std.Box<LiveState>>> needs { marrow.Core } {
+    marrow.state_claim<std.Box<LiveState>>(|| std.Box.new<LiveState>(live_state_new()))
+}
+
+priv fn now_ms() -> u64 needs { marrow.Core } {
+    marrow.Core.monotonic_ns() / 1_000_000u64
+}
+
+/// Parses a client command (without leading `/`).
+///
+/// Bare `clientsort` (or `clientsort config`) opens `ConfigScreen`. Any other
+/// subcommand such as `clientsort reload` returns `.PassThrough` so it reaches
+/// the server unchanged, matching upstream `client/command/Commands.java`.
+@budget(max_heap_allocs: 0)
+pub fn parse_client_command(text: str) -> ClientCmd {
+    let raw: [u8] = text
+    let (lo, hi): (u64, u64) = trim_bounds(raw)
+    let after: u64 = match_cmd_prefix(raw, lo, hi, "clientsort")
+    if after == 0u64 {
+        return .PassThrough
+    }
+    if after == hi {
+        return .OpenConfig
+    }
+    if raw[after] != ' ' && raw[after] != '\t' {
+        return .PassThrough
+    }
+    while after < hi && (raw[after] == ' ' || raw[after] == '\t') {
+        after += 1u64
+    }
+    if after == hi || slice_eq_ci(raw, after, hi, "config") {
+        .OpenConfig
+    } else {
+        .PassThrough
+    }
+}
+
+/// Parses a server command (without leading `/`) for `/clientsort reload`.
+@budget(max_heap_allocs: 0)
+pub fn parse_server_command(text: str) -> ServerCmd {
+    let raw: [u8] = text
+    let (lo, hi): (u64, u64) = trim_bounds(raw)
+    let after: u64 = match_cmd_prefix(raw, lo, hi, "clientsort")
+    if after == 0u64 {
+        return .Ignore
+    }
+    if after == hi {
+        return .Unknown
+    }
+    if raw[after] != ' ' && raw[after] != '\t' {
+        return .Ignore
+    }
+    while after < hi && (raw[after] == ' ' || raw[after] == '\t') {
+        after += 1u64
+    }
+    if slice_eq_ci(raw, after, hi, "reload") {
+        .Reload
+    } else {
+        .Unknown
+    }
+}
+
+/// Submits `actions[0..count]` in FIFO order to `marrow.MenuWrite.menu_click`.
+/// Stops at the first rejected call and returns the number of accepted clicks.
+pub fn dispatch_slot_clicks(
+    container_id: i32,
+    actions: [ClickAction],
+    count: u64,
+) -> u64 needs { marrow.MenuWrite } {
+    let lim: u64 = if count < actions.len() { count } else { actions.len() }
+    let sent: u64 = 0u64
+    let i: u64 = 0u64
+    while i < lim {
+        let a: ClickAction = actions[i]
+        if a.slot < 0i32 {
+            break
+        }
+        if !marrow.MenuWrite.menu_click(container_id, a.slot, a.button, a.kind) {
+            break
+        }
+        sent += 1u64
+        i += 1u64
+    }
+    sent
+}
+
+/// Clears all session-only UI, editor, queue, and pending-operation state (no ghost screens).
+pub fn clear_transient_state(mut st: LiveState) {
+    config_screen_reset_transient(mut st.cfg_screen)
+    st.pending_open_ticks = 0u8
+    editor_close(mut st.editor)
+    iq_clear(mut st.queue)
+    auto_op_clear(mut st.auto_ops)
+    overlay_message_clear(mut st.overlay_msg)
+    client_net_reset(mut st.client_net)
+    st.menu_buf.slot_count = 0u64
+    st.menu_buf.screen = screen_snapshot_empty()
+    st.menu_buf.layout = button_layout_new()
+    st.last_menu_open = false
+    st.last_container_id = 0i32
+    st.last_screen_gen = 0u64
+    st.prev_esc_down = false
+}
+
+/// Initializes `clientsort`, loads or creates `config/clientsort.bcfg`, and builds caches.
+pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Assets, marrow.Data } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    sl[0u64].config = config_load_or_init()
+    sl[0u64].server_config = server_config_load_or_init()
+    sl[0u64].debug_enabled = false
+    sl[0u64].labels = labels_load()
+    rebuild_state_overrides(mut sl[0u64])
+    let _ = raw_id_cache_refresh(mut sl[0u64].raw_ids)
+    clear_transient_state(mut sl[0u64])
+    rate_limiter_clear(mut sl[0u64].rate_limiter)
+    marrow.Core.log(.Info, "ClientSort initialized (raw_ids=${sl[0u64].raw_ids.entries.len()}).")
+}
+
+/// Clears session-only state and drops the boxed state handle (dedicated-server safe: no `Ui` cap).
+pub fn on_shutdown() needs { marrow.Core, marrow.Save } {
+    if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+        clear_transient_state(mut sl[0u64])
+        rate_limiter_clear(mut sl[0u64].rate_limiter)
+        marrow.state_release<std.Box<LiveState>>(move lease)
+    }
+    marrow.state_drop<std.Box<LiveState>>()
+}
+
+/// Resets session-only UI, queues, and network state on world load (prevents ghost screens).
+pub fn on_world_load() needs { marrow.Core, marrow.Data } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    clear_transient_state(mut sl[0u64])
+    rate_limiter_clear(mut sl[0u64].rate_limiter)
+    if !sl[0u64].raw_ids.loaded {
+        let _ = raw_id_cache_refresh(mut sl[0u64].raw_ids)
+    }
+    rebuild_state_overrides(mut sl[0u64])
+}
+
+/// Reloads client and server configuration and localized labels on live config reload.
+pub fn on_config_reload() needs { marrow.Core, marrow.Save, marrow.Assets } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    sl[0u64].config = config_load()
+    sl[0u64].server_config = server_config_load()
+    sl[0u64].labels = labels_load()
+    rebuild_state_overrides(mut sl[0u64])
+    if sl[0u64].debug_enabled {
+        marrow.Core.log(.Info, "ClientSort configuration reloaded.")
+    }
+}
+
+/// Resets rate-limit state when a player joins and advertises `hello_s2c` capability.
+pub fn on_player_join() needs { marrow.Core, marrow.Net } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 {
+        return
+    }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    rate_limiter_remove(mut sl[0u64].rate_limiter, ev.player_id)
+    // Live server-side `AbstractContainerMenu` mutation awaits GAP-CS-4, so advertise `accel_ready: false`.
+    let hello: [u8; 5] = encode_hello_s2c(HelloS2c { version: NET_PROTOCOL_VERSION, accel_ready: false })
+    let _ = marrow.Net.send_player(ev.player_id, marrow.channel_hash(CH_HELLO_S2C), hello)
+}
+
+/// Removes a disconnecting player from the server rate limiter.
+pub fn on_player_leave() needs { marrow.Core } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 {
+        return
+    }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    rate_limiter_remove(mut sl[0u64].rate_limiter, ev.player_id)
+}
+
+/// Server tick hook (keeps `raw_ids` populated once registries freeze).
+pub fn on_server_tick() needs { marrow.Core, marrow.Data } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if !sl[0u64].raw_ids.loaded {
+        let _ = raw_id_cache_refresh(mut sl[0u64].raw_ids)
+    }
+}
+
+/// Handles `/clientsort` on the client (opens `ConfigScreen`; lets `/clientsort reload` fall through to server).
+pub fn on_client_command() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Assets } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    if parse_client_command(ev.text) != .OpenConfig {
+        return
+    }
+    marrow.Core.cancel_event()
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if !try_open_config_screen(mut sl[0u64]) {
+        sl[0u64].pending_open_ticks = PENDING_OPEN_TIMEOUT_TICKS
+    }
+}
+
+/// Handles `/clientsort reload` on the server, enforcing `perm_level >= 2` (`LEVEL_GAMEMASTERS`).
+pub fn on_command_exec() needs { marrow.Core, marrow.Save } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    let cmd: ServerCmd = parse_server_command(ev.text)
+    if cmd == .Ignore {
+        return
+    }
+    marrow.Core.cancel_event()
+    if ev.perm_level < RELOAD_PERM_LEVEL {
+        marrow.Core.log(.Warn, "Denied /clientsort command from player ${ev.sender_id} (perm_level=${ev.perm_level} < 2).")
+        return
+    }
+    if cmd == .Reload {
+        let .Some(lease) = claim_state() else { return }
+        defer marrow.state_release<std.Box<LiveState>>(move lease)
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+        sl[0u64].server_config = server_config_load()
+        server_config_save(sl[0u64].server_config)
+        marrow.Core.log(.Info, "[ClientSort] Server configuration reloaded from '$CONFIG_FILE_NAME'!")
+    } else {
+        marrow.Core.log(.Info, "[ClientSort] Usage: /clientsort reload")
+    }
+}
+
+/// Client tick hook: processes deferred `ConfigScreen` opens, tracks `screen_gen` changes,
+/// refreshes `RawIdCache`, ticks `AutoOpScheduler` / `OverlayMessage` / `ClientNetState`,
+/// and drains queued `InteractionQueue` clicks safely.
+pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Save, marrow.Assets, marrow.Data, marrow.WorldRead, marrow.MenuWrite } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    tick_client_state(mut sl[0u64])
+}
+
+/// Typed, cancellable screen mouse hook (`HOOK_SCREEN_MOUSE`, Pillar A).
+///
+/// Handles `ConfigScreen` mouse-button keybind capture, `SelectorScreen` /
+/// `EditorScreen` clicks and drags, inline trigger-button LMB/RMB,
+/// outside-click throw blocking while `operating`, and mouse-bound keybinds
+/// (default: middle-click `Sort`).
+pub fn on_screen_mouse() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Data, marrow.MenuWrite } {
+    let .Some(ev) = marrow.Input.screen_mouse_event() else { return }
+    if (ev.flags & marrow.SCREEN_MOUSE_FLAG_CONSUMED) != 0u8 {
+        return
+    }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    handle_screen_mouse(mut sl[0u64], ev)
+}
+
+/// Handles `ConfigScreen` keybind capture / two-step `Escape`, `EditorScreen`
+/// arrow-key nudging / `Escape`, and keyboard-bound container operations.
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, marrow.WorldRead, marrow.Data, marrow.MenuWrite } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    handle_input(mut sl[0u64])
+}
+
+/// Renders either the 7-tab `ConfigScreen` (when owned) or the live container-screen
+/// inline trigger buttons, `SelectorScreen`/`EditorScreen`, debug overlay, and warning overlay.
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Save, marrow.WorldRead, marrow.Data } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    render_hud(mut sl[0u64])
+}
+
+/// Drains and validates inbound `NetC2s` packets on the server (fail-closed, rate-limited).
+///
+/// While `GAP-CS-4` (server-side `ServerPlayer.containerMenu` inspection and atomic mutation)
+/// is absent, valid operation packets cleanly reply `UNSUPPORTED_OP` without mutating state.
+pub fn on_net_c2s() needs { marrow.Core, marrow.Net, marrow.WorldRead } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let t_ms: u64 = now_ms()
+
+    let ch_hc: u64 = marrow.channel_hash(CH_HELLO_C2S)
+    let ch_hs: u64 = marrow.channel_hash(CH_HELLO_S2C)
+    let n: u32 = 0u32
+    while n < NET_MAX_DRAIN_PER_HOOK {
+        let .Some((sender, plen)) = marrow.Net.recv(ch_hc, mut sl[0u64].net_rx_buf.view_of_mut()) else { break }
+        n += 1u32
+        if sender == 0u32 || plen.to_u64() != 4u64 {
+            continue
+        }
+        if decode_hello_c2s(sl[0u64].net_rx_buf.view_of()[0u64..4u64]).is_some() {
+            let reply: [u8; 5] = encode_hello_s2c(HelloS2c { version: NET_PROTOCOL_VERSION, accel_ready: false })
+            let _ = marrow.Net.send_player(sender, ch_hs, reply)
+        }
+    }
+
+    let ch_cc: u64 = marrow.channel_hash(CH_COLLECT_C2S)
+    let ch_cr: u64 = marrow.channel_hash(CH_COLLECT_RESULT_S2C)
+    n = 0u32
+    while n < NET_MAX_DRAIN_PER_HOOK {
+        let .Some((sender, plen)) = marrow.Net.recv(ch_cc, mut sl[0u64].net_rx_buf.view_of_mut()) else { break }
+        n += 1u32
+        if sender == 0u32 || plen.to_u64() > NET_MAX_PACKET_BYTES {
+            continue
+        }
+        let decoded: Option<CollectPayload> = decode_collect_c2s(sl[0u64].net_rx_buf.view_of()[0u64..plen.to_u64()])
+        match decoded {
+            .None => {
+                if encode_collect_result_s2c(.InvalidData, "Malformed collect payload.", "") is .Some(pkt) {
+                    let _ = marrow.Net.send_player(sender, ch_cr, pkt.view_of())
+                }
+            },
+            .Some(p) => {
+                let (res, msg): (PayloadResult, str) = check_live_server_sender(mut sl[0u64].rate_limiter, sender, t_ms)
+                if encode_collect_result_s2c(res, msg, p.id) is .Some(pkt) {
+                    let _ = marrow.Net.send_player(sender, ch_cr, pkt.view_of())
+                }
+            },
+        }
+    }
+
+    drain_c2s_op(mut sl[0u64], CH_SORT_C2S, CH_SORT_RESULT_S2C, 0u8, t_ms)
+    drain_c2s_op(mut sl[0u64], CH_STACK_FILL_C2S, CH_STACK_FILL_RESULT_S2C, 1u8, t_ms)
+    drain_c2s_op(mut sl[0u64], CH_TRANSFER_C2S, CH_TRANSFER_RESULT_S2C, 2u8, t_ms)
+}
+
+/// Drains inbound `NetS2c` packets on the client and updates handshake / pending-op state.
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+
+    let ch_hs: u64 = marrow.channel_hash(CH_HELLO_S2C)
+    let n: u32 = 0u32
+    while n < NET_MAX_DRAIN_PER_HOOK {
+        let .Some((_s, plen)) = marrow.Net.recv(ch_hs, mut sl[0u64].net_rx_buf.view_of_mut()) else { break }
+        n += 1u32
+        if plen.to_u64() == 5u64 {
+            if decode_hello_s2c(sl[0u64].net_rx_buf.view_of()[0u64..5u64]) is .Some(h) {
+                sl[0u64].client_net.server_accel_ready = h.version == NET_PROTOCOL_VERSION && h.accel_ready
+            }
+        }
+    }
+
+    let ch_cr: u64 = marrow.channel_hash(CH_COLLECT_RESULT_S2C)
+    n = 0u32
+    while n < NET_MAX_DRAIN_PER_HOOK {
+        let .Some((_s, plen)) = marrow.Net.recv(ch_cr, mut sl[0u64].net_rx_buf.view_of_mut()) else { break }
+        n += 1u32
+        if plen.to_u64() <= NET_MAX_PACKET_BYTES {
+            if decode_collect_result_s2c(sl[0u64].net_rx_buf.view_of()[0u64..plen.to_u64()]) is .Some(p) {
+                let sgen: u64 = sl[0u64].last_screen_gen
+                let fb: bool = sl[0u64].config.use_client_fallback
+                let act: ClientResultAction = client_net_on_collect_result(mut sl[0u64].client_net, p, sgen, fb)
+                apply_s2c_error(mut sl[0u64], act)
+            }
+        }
+    }
+
+    drain_s2c_op_result(mut sl[0u64], CH_SORT_RESULT_S2C, 0u8)
+    drain_s2c_op_result(mut sl[0u64], CH_STACK_FILL_RESULT_S2C, 1u8)
+    drain_s2c_op_result(mut sl[0u64], CH_TRANSFER_RESULT_S2C, 2u8)
+}
+
+// ---------------------------------------------------------------------------
+// Internal client helpers (disjoint borrows via zero-alloc std.mem.replace)
+// ---------------------------------------------------------------------------
+
+priv fn tick_client_state(mut st: LiveState) needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Save, marrow.Assets, marrow.Data, marrow.WorldRead, marrow.MenuWrite } {
+    if !st.raw_ids.loaded {
+        if raw_id_cache_refresh(mut st.raw_ids) {
+            marrow.Core.log(.Info, "ClientSort loaded ${st.raw_ids.entries.len()} item raw IDs.")
+        }
+    }
+
+    if st.cfg_screen.open {
+        let still_ours: bool = marrow.Ui.gui_screen_open()
+            && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+        if !still_ours {
+            config_screen_reset_transient(mut st.cfg_screen)
+        }
+    } else if st.pending_open_ticks > 0u8 {
+        if !try_open_config_screen(mut st) {
+            st.pending_open_ticks -= 1u8
+        }
+    }
+
+    overlay_message_tick(mut st.overlay_msg)
+    client_net_tick(mut st.client_net)
+
+    let .Some(msi) = marrow.Ui.menu_screen_info() else {
+        if st.last_menu_open || st.queue.operating || st.editor.mode != .Closed {
+            reset_open_menu_state(mut st)
+        }
+        return
+    }
+    if msi.screen_gen == 0u64 || st.cfg_screen.open {
+        return
+    }
+    if !st.last_menu_open || st.last_screen_gen != msi.screen_gen || st.last_container_id != msi.container_id {
+        reset_open_menu_state(mut st)
+        st.last_menu_open = true
+        st.last_screen_gen = msi.screen_gen
+        st.last_container_id = msi.container_id
+        if refresh_live_menu(mut st, false) {
+            schedule_layout_auto_ops(mut st)
+        }
+    }
+
+    // Tick scheduled auto operations.
+    let cancel_held: bool = is_keybind_down(st.config.keybinds.cancel_auto)
+    let fired: [ScheduledAutoOp; 8] = [scheduled_auto_op_empty(); 8]
+    let fn_cnt: u64 = auto_op_tick(mut st.auto_ops, msi.screen_gen, cancel_held, mut fired)
+    let fi: u64 = 0u64
+    while fi < fn_cnt {
+        let ao: ScheduledAutoOp = fired[fi]
+        let ord: SortOrder = st.config.sort_order
+        let _ = run_live_op(mut st, ao.ref_slot, ao.op, ord)
+        fi += 1u64
+    }
+
+    drain_live_queue(mut st, msi.screen_gen, msi.container_id)
+
+    if st.queue.len == 0u64 {
+        if iq_poll_next_op(mut st.queue) is .Some(next_op) {
+            if next_op.screen_gen == msi.screen_gen && next_op.container_id == msi.container_id {
+                let _ = run_live_op(mut st, next_op.origin_slot, next_op.op, next_op.sort_order)
+                drain_live_queue(mut st, msi.screen_gen, msi.container_id)
+            }
+        }
+    }
+}
+
+priv fn handle_screen_mouse(
+    mut st: LiveState,
+    ev: marrow.ScreenMouseEvent,
+) needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Data, marrow.MenuWrite } {
+    if !std.f64.is_finite(ev.x) || !std.f64.is_finite(ev.y) {
+        return
+    }
+    let mx: i32 = std.f64.floor(ev.x).to_i32()
+    let my: i32 = std.f64.floor(ev.y).to_i32()
+    let shift: bool = (ev.mods & marrow.MOD_SHIFT) != 0u8
+
+    // Mouse-button keybind capture in ConfigScreen's Keybinds tab (non-LMB so clicking Done/other buttons works).
+    if st.cfg_screen.open {
+        if st.cfg_screen.capturing_key >= 0i32
+            && ev.kind == marrow.SCREEN_MOUSE_PRESS_PRE
+            && ev.button != MOUSE_LEFT
+        {
+            let _ = config_screen_capture_mouse(mut st.cfg_screen, ev.button)
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    if ev.kind == marrow.SCREEN_MOUSE_MENU_CONTINUE || ev.kind == marrow.SCREEN_MOUSE_SCROLL_POST {
+        return
+    }
+
+    let .Some(msi) = marrow.Ui.menu_screen_info() else { return }
+    if msi.screen_gen == 0u64 {
+        return
+    }
+    if !st.last_menu_open || st.last_screen_gen != msi.screen_gen || st.last_container_id != msi.container_id {
+        reset_open_menu_state(mut st)
+        st.last_menu_open = true
+        st.last_screen_gen = msi.screen_gen
+        st.last_container_id = msi.container_id
+    }
+
+    // 1. SelectorScreen modal overlay.
+    if st.editor.mode == .Selector {
+        if ev.kind == marrow.SCREEN_MOUSE_PRESS_PRE && ev.button == MOUSE_LEFT {
+            let picked: bool = false
+            if st.config.show_buttons && refresh_live_menu(mut st, false) {
+                if hit_test_layout(st.menu_buf.layout, mx, my, true) is .Some(btn) {
+                    let _ = open_editor_group(mut st, btn.is_player_inv)
+                    picked = true
+                }
+            }
+            if !picked {
+                st.editor.pending_click = .Some(vec2i(mx, my))
+            }
+        }
+        marrow.Core.cancel_event()
+        return
+    }
+
+    // 2. EditorScreen modal overlay.
+    if st.editor.mode == .EditContainer || st.editor.mode == .EditPlayer {
+        if ev.kind == marrow.SCREEN_MOUSE_PRESS_PRE {
+            if st.editor.confirm != .None || mx < 108i32 {
+                if ev.button == MOUSE_LEFT {
+                    st.editor.pending_click = .Some(vec2i(mx, my))
+                }
+            } else if refresh_live_menu(mut st, false) {
+                let mb: LiveMenuBuf = std.mem.replace<LiveMenuBuf>(mut st.menu_buf, live_menu_buf_placeholder())
+                let _ = editor_handle_canvas_click(
+                    mut st.editor,
+                    mb.screen,
+                    mb.slots.view_of()[0u64..mb.slot_count],
+                    mx,
+                    my,
+                    ev.button,
+                    shift,
+                )
+                st.menu_buf = move mb
+            }
+        } else if ev.kind == marrow.SCREEN_MOUSE_DRAG_PRE {
+            let scr: ScreenSnapshot = st.menu_buf.screen
+            let _ = editor_handle_drag(mut st.editor, scr, mx, my)
+        } else if ev.kind == marrow.SCREEN_MOUSE_RELEASE_PRE {
+            editor_handle_release(mut st.editor)
+        }
+        marrow.Core.cancel_event()
+        return
+    }
+
+    // 3. Normal container screen: block outside-inventory clicks while operatingClient is true.
+    if ev.kind == marrow.SCREEN_MOUSE_PRESS_PRE || ev.kind == marrow.SCREEN_MOUSE_RELEASE_PRE {
+        if iq_should_block_outside_click(st.queue, msi.hovered_slot) {
+            marrow.Core.cancel_event()
+            return
+        }
+    }
+    if ev.kind != marrow.SCREEN_MOUSE_PRESS_PRE {
+        return
+    }
+    if !refresh_live_menu(mut st, false) {
+        return
+    }
+
+    // 4. Inline trigger button LMB (run op) / RMB (open EditorScreen).
+    if hit_test_layout(st.menu_buf.layout, mx, my, false) is .Some(btn) {
+        if ev.button == MOUSE_RIGHT {
+            let _ = open_editor_group(mut st, btn.is_player_inv)
+            marrow.Core.cancel_event()
+            return
+        }
+        if ev.button == MOUSE_LEFT && btn.active && btn.operation_allowed {
+            let ord: SortOrder = select_sort_order(st.config, ev.mods)
+            let _ = run_live_op(mut st, btn.ref_slot, btn.op, ord)
+            drain_live_queue(mut st, msi.screen_gen, msi.container_id)
+            marrow.Core.cancel_event()
+            return
+        }
+    }
+
+    // 5. Mouse-bound keybind (default: MMB = Sort).
+    let hs: i32 = st.menu_buf.screen.hovered_slot
+    let has_hs: bool = hs >= 0i32 && hs.to_u64() < st.menu_buf.slot_count
+    let hs_has_item: bool = has_hs && !slot_is_empty(st.menu_buf.slots[hs.to_u64()])
+    let is_inf: bool = (st.menu_buf.screen.flags & SCREEN_F_PLAYER_CREATIVE) != 0u32
+    let conflicts: VanillaKeyConflicts = VanillaKeyConflicts {
+        // Default vanilla pick-item is MMB (rebound lookup awaits GAP-CS-7).
+        matches_pick_item: ev.button == MOUSE_MIDDLE
+        matches_drop: false
+        matches_swap_offhand: false
+        matches_hotbar: false
+    }
+    let act: KeybindAction = resolve_keybind_action(
+        st.config.keybinds,
+        keybind_mouse(ev.button),
+        has_hs,
+        hs_has_item,
+        st.menu_buf.screen.has_carried,
+        is_inf,
+        false,
+        conflicts,
+    )
+    match act {
+        .None => {},
+        .OpenEditor => {
+            editor_open_selector(mut st.editor, .Closed)
+            marrow.Core.cancel_event()
+        },
+        .RunOp { op } => {
+            let ord: SortOrder = select_sort_order(st.config, ev.mods)
+            if run_live_op(mut st, hs.to_u16(), op, ord) {
+                drain_live_queue(mut st, msi.screen_gen, msi.container_id)
+                marrow.Core.cancel_event()
+            }
+        },
+    }
+}
+
+priv fn handle_input(mut st: LiveState) needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save, marrow.WorldRead, marrow.Data, marrow.MenuWrite } {
+    let esc_down: bool = marrow.Input.key_down(marrow.KEY_ESCAPE)
+    let esc_edge: bool = marrow.Input.key_just_pressed(marrow.KEY_ESCAPE) || (esc_down && !st.prev_esc_down)
+    st.prev_esc_down = esc_down
+
+    let cfg_ours: bool = st.cfg_screen.open
+        && marrow.Ui.gui_screen_open()
+        && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+    if cfg_ours {
+        if st.cfg_screen.capturing_key >= 0i32 {
+            if esc_edge {
+                let _ = config_screen_capture_key(mut st.cfg_screen, marrow.KEY_ESCAPE)
+                marrow.Core.cancel_event()
+                return
+            }
+            if poll_pressed_key() is .Some(k) {
+                let _ = config_screen_capture_key(mut st.cfg_screen, k)
+                marrow.Core.cancel_event()
+            }
+            return
+        }
+        if esc_edge {
+            if st.cfg_screen.text_focused {
+                marrow.Ui.set_focus(0u64)
+                st.cfg_screen.text_focused = false
+                marrow.Core.cancel_event()
+                return
+            }
+            if config_screen_is_valid(st.cfg_screen) {
+                commit_and_close_config(mut st, true)
+            } else {
+                discard_and_close_config(mut st, true)
+            }
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    // EditorScreen / SelectorScreen keyboard handling (Escape + arrow-key nudge).
+    if st.editor.mode != .Closed {
+        let shift: bool = (marrow.Input.mods_mask() & marrow.MOD_SHIFT) != 0u8
+        let scr: ScreenSnapshot = st.menu_buf.screen
+        if esc_edge {
+            let _ = editor_handle_key(mut st.editor, scr, marrow.KEY_ESCAPE, shift)
+            marrow.Core.cancel_event()
+            return
+        }
+        let arrows: [u32; 4] = [marrow.KEY_LEFT, marrow.KEY_RIGHT, marrow.KEY_UP, marrow.KEY_DOWN]
+        let ai: u64 = 0u64
+        while ai < 4u64 {
+            if marrow.Input.key_just_pressed(arrows[ai]) {
+                let _ = editor_handle_key(mut st.editor, scr, arrows[ai], shift)
+                marrow.Core.cancel_event()
+                return
+            }
+            ai += 1u64
+        }
+        return
+    }
+
+    // Keyboard-bound operations inside an open container screen (full EditBox focus +
+    // rebound vanilla conflict checks await GAP-CS-7; skip AnvilMenu & Creative non-inv tab).
+    if marrow.Ui.menu_screen_info() is .Some(msi) {
+        if msi.screen_gen != 0u64 {
+            if poll_pressed_key() is .Some(k) {
+                let kb: KeyBind = keybind_key(k)
+                let ks: KeybindSet = st.config.keybinds
+                if kb == ks.edit || kb == ks.sort || kb == ks.stack_fill || kb == ks.match_transfer || kb == ks.transfer {
+                    if refresh_live_menu(mut st, false) {
+                        let is_anvil: bool = st.menu_buf.ident.container_class == CLS_ANVIL_MENU
+                        let is_cr_search: bool = (st.menu_buf.screen.flags & SCREEN_F_CREATIVE) != 0u32
+                            && (st.menu_buf.screen.flags & SCREEN_F_CREATIVE_INV_TAB) == 0u32
+                        let hs: i32 = st.menu_buf.screen.hovered_slot
+                        let has_hs: bool = hs >= 0i32 && hs.to_u64() < st.menu_buf.slot_count
+                        let hs_item: bool = has_hs && !slot_is_empty(st.menu_buf.slots[hs.to_u64()])
+                        let is_inf: bool = (st.menu_buf.screen.flags & SCREEN_F_PLAYER_CREATIVE) != 0u32
+                        let conflicts: VanillaKeyConflicts = VanillaKeyConflicts {
+                            matches_pick_item: false
+                            matches_drop: k == marrow.KEY_Q
+                            matches_swap_offhand: k == marrow.KEY_F
+                            matches_hotbar: k >= marrow.KEY_1 && k <= marrow.KEY_9
+                        }
+                        let act: KeybindAction = resolve_keybind_action(
+                            ks, kb, has_hs, hs_item, st.menu_buf.screen.has_carried, is_inf, is_anvil || is_cr_search, conflicts,
+                        )
+                        match act {
+                            .None => {},
+                            .OpenEditor => {
+                                editor_open_selector(mut st.editor, .Closed)
+                                marrow.Core.cancel_event()
+                            },
+                            .RunOp { op } => {
+                                let ord: SortOrder = select_sort_order(st.config, marrow.Input.mods_mask())
+                                if run_live_op(mut st, hs.to_u16(), op, ord) {
+                                    drain_live_queue(mut st, msi.screen_gen, msi.container_id)
+                                    marrow.Core.cancel_event()
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn render_hud(mut st: LiveState) needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Save, marrow.WorldRead, marrow.Data } {
+    if st.cfg_screen.open {
+        if !marrow.Ui.gui_screen_open() || marrow.Ui.gui_screen_id() != CONFIG_SCREEN_ID.to_u32() {
+            config_screen_reset_transient(mut st.cfg_screen)
+            return
+        }
+        let res: ConfigScreenResult = render_state_config_screen(mut st)
+        if res.save_and_close {
+            commit_and_close_config(mut st, true)
+        } else if res.cancel_and_close {
+            discard_and_close_config(mut st, true)
+        }
+        return
+    }
+
+    if !refresh_live_menu(mut st, false) {
+        return
+    }
+    let sw: i32 = st.menu_buf.screen.screen_w
+    let sh: i32 = st.menu_buf.screen.screen_h
+
+    if st.editor.mode == .Selector {
+        let ed: EditorState = std.mem.replace<EditorState>(mut st.editor, editor_state_new())
+        let mb: LiveMenuBuf = std.mem.replace<LiveMenuBuf>(mut st.menu_buf, live_menu_buf_placeholder())
+        let cfg: Config = config_clone(st.config)
+        let er: EditorRenderResult = render_selector_overlay(mut ed, mb.layout, mut cfg, st.labels, sw, sh)
+        st.editor = move ed
+        st.menu_buf = move mb
+        if er.config_changed {
+            config_save(cfg)
+            st.config = move cfg
+            rebuild_state_overrides(mut st)
+        }
+        return
+    }
+
+    if st.editor.mode == .EditContainer || st.editor.mode == .EditPlayer {
+        let was_player: bool = st.editor.mode == .EditPlayer
+        let ed: EditorState = std.mem.replace<EditorState>(mut st.editor, editor_state_new())
+        let mb: LiveMenuBuf = std.mem.replace<LiveMenuBuf>(mut st.menu_buf, live_menu_buf_placeholder())
+        let cfg: Config = config_clone(st.config)
+        let er: EditorRenderResult = render_editor_overlay(
+            mut ed,
+            mb.screen,
+            mb.ident,
+            mb.slots.view_of()[0u64..mb.slot_count],
+            mut cfg,
+            st.labels,
+        )
+        st.editor = move ed
+        st.menu_buf = move mb
+        if er.config_changed {
+            config_save(cfg)
+            st.config = move cfg
+            rebuild_state_overrides(mut st)
+        }
+        if er.reload_group {
+            let _ = open_editor_group(mut st, was_player)
+        } else if er.open_config {
+            let _ = marrow.Ui.close_local_screen()
+            st.pending_open_ticks = PENDING_OPEN_TIMEOUT_TICKS
+        }
+        return
+    }
+
+    // Normal container screen: inline trigger buttons (clicks handled in on_screen_mouse).
+    let _ = render_trigger_buttons(st.menu_buf.layout, st.config, st.labels)
+    if st.debug_enabled {
+        let shift: bool = (marrow.Input.mods_mask() & marrow.MOD_SHIFT) != 0u8
+        render_debug_overlay(st.menu_buf.screen, st.menu_buf.slots.view_of()[0u64..st.menu_buf.slot_count], st.config, shift)
+    }
+    if st.overlay_msg.active {
+        render_overlay_message(st.overlay_msg, st.labels, sw, sh)
+    }
+}
+
+priv fn refresh_live_menu(mut st: LiveState, with_item_text: bool) -> bool needs { marrow.Ui, marrow.WorldRead, marrow.Data } {
+    let mb: LiveMenuBuf = std.mem.replace<LiveMenuBuf>(mut st.menu_buf, live_menu_buf_placeholder())
+    let ok: bool = capture_live_menu(mut mb, st.config, st.raw_ids, st.overrides, with_item_text)
+    if ok {
+        let sc: EngineScratch = std.mem.replace<EngineScratch>(mut st.scratch, engine_scratch_placeholder())
+        let no_anc: [str; 0] = []
+        let mode: EditorMode = st.editor.mode
+        mb.layout = compute_button_layout(
+            mb.screen,
+            mb.ident,
+            no_anc,
+            mb.slots.view_of()[0u64..mb.slot_count],
+            st.config,
+            mode,
+            mut sc,
+        )
+        st.scratch = move sc
+    }
+    st.menu_buf = move mb
+    ok
+}
+
+priv fn open_editor_group(mut st: LiveState, is_player_inv: bool) -> bool needs { marrow.Ui, marrow.WorldRead, marrow.Data } {
+    if !refresh_live_menu(mut st, false) {
+        return false
+    }
+    let ed: EditorState = std.mem.replace<EditorState>(mut st.editor, editor_state_new())
+    let mb: LiveMenuBuf = std.mem.replace<LiveMenuBuf>(mut st.menu_buf, live_menu_buf_placeholder())
+    let sc: EngineScratch = std.mem.replace<EngineScratch>(mut st.scratch, engine_scratch_placeholder())
+    let no_anc: [str; 0] = []
+    let ok: bool = editor_open_group(
+        mut ed,
+        is_player_inv,
+        mb.screen,
+        mb.ident,
+        no_anc,
+        mb.slots.view_of()[0u64..mb.slot_count],
+        st.config,
+        mut sc,
+    )
+    st.editor = move ed
+    st.menu_buf = move mb
+    st.scratch = move sc
+    ok
+}
+
+priv fn run_live_op(
+    mut st: LiveState,
+    origin_slot: u16,
+    op: Operation,
+    sort_order: SortOrder,
+) -> bool needs { marrow.Ui, marrow.WorldRead, marrow.Data } {
+    if !refresh_live_menu(mut st, true) {
+        return false
+    }
+    let mb: LiveMenuBuf = std.mem.replace<LiveMenuBuf>(mut st.menu_buf, live_menu_buf_placeholder())
+    let sc: EngineScratch = std.mem.replace<EngineScratch>(mut st.scratch, engine_scratch_placeholder())
+    let q: InteractionQueue = std.mem.replace<InteractionQueue>(mut st.queue, interaction_queue_placeholder())
+    let snd: SoundTracker = st.sound
+    let ok: bool = live_trigger_operation(mb, origin_slot, op, sort_order, st.config, mut sc, mut q, mut snd)
+    st.sound = snd
+    st.queue = move q
+    st.scratch = move sc
+    st.menu_buf = move mb
+    ok
+}
+
+priv fn drain_live_queue(mut st: LiveState, screen_gen: u64, container_id: i32) needs { marrow.Core, marrow.MenuWrite } {
+    if st.queue.len == 0u64 {
+        return
+    }
+    let batch: [ClickAction; 16] = [click_action_empty(); 16]
+    let iv_ms: i32 = st.config.interaction_interval
+    let t_ms: u64 = now_ms()
+    let due: u64 = iq_poll_due(mut st.queue, t_ms, iv_ms, screen_gen, container_id, mut batch)
+    if due == 0u64 {
+        return
+    }
+    let sent: u64 = dispatch_slot_clicks(container_id, batch, due)
+    if sent < due {
+        iq_clear(mut st.queue)
+        return
+    }
+    // Advance SoundTracker pitch/cooldown (actual `Ui.play_sound` emission awaits GAP-CS-5).
+    let sh: u64 = st.overrides.sound_hash
+    let i: u64 = 0u64
+    while i < sent {
+        if batch[i].play_sound {
+            let snd: SoundTracker = st.sound
+            let _cue: Option<SoundCue> = sound_next_cue(mut snd, st.config, sh, t_ms)
+            st.sound = snd
+        }
+        i += 1u64
+    }
+}
+
+priv fn schedule_layout_auto_ops(mut st: LiveState) {
+    let sgen: u64 = st.menu_buf.screen.screen_gen
+    let dc: i32 = st.config.auto_op_delay_container
+    let dp: i32 = st.config.auto_op_delay_player
+    let i: u64 = 0u64
+    while i < st.menu_buf.layout.container.len() {
+        if st.menu_buf.layout.container[i].auto_press {
+            let op: Operation = st.menu_buf.layout.container[i].op
+            let rs: u16 = st.menu_buf.layout.container[i].ref_slot
+            let _ = auto_op_schedule(mut st.auto_ops, sgen, false, op, rs, dc)
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < st.menu_buf.layout.player.len() {
+        if st.menu_buf.layout.player[i].auto_press {
+            let op: Operation = st.menu_buf.layout.player[i].op
+            let rs: u16 = st.menu_buf.layout.player[i].ref_slot
+            let _ = auto_op_schedule(mut st.auto_ops, sgen, true, op, rs, dp)
+        }
+        i += 1u64
+    }
+}
+
+priv fn reset_open_menu_state(mut st: LiveState) {
+    st.last_menu_open = false
+    st.last_container_id = 0i32
+    st.last_screen_gen = 0u64
+    iq_clear(mut st.queue)
+    auto_op_clear(mut st.auto_ops)
+    editor_close(mut st.editor)
+    client_net_clear_pending(mut st.client_net)
+    overlay_message_clear(mut st.overlay_msg)
+}
+
+priv fn is_keybind_down(kb: KeyBind) -> bool needs { marrow.Input } {
+    match kb.kind {
+        .Unbound => false,
+        .Keyboard => kb.code > 0i32 && marrow.Input.key_down(kb.code.to_u32()),
+        .Mouse => kb.code >= 0i32 && kb.code < 8i32 && (marrow.Input.mouse_buttons() & (1u32 << kb.code.to_u32())) != 0u32,
+    }
+}
+
+priv fn drain_c2s_op(
+    mut st: LiveState,
+    in_ch: str,
+    out_ch: str,
+    kind: u8,
+    t_ms: u64,
+) needs { marrow.Net, marrow.WorldRead } {
+    let ci: u64 = marrow.channel_hash(in_ch)
+    let co: u64 = marrow.channel_hash(out_ch)
+    let n: u32 = 0u32
+    while n < NET_MAX_DRAIN_PER_HOOK {
+        let .Some((sender, plen)) = marrow.Net.recv(ci, mut st.net_rx_buf.view_of_mut()) else { break }
+        n += 1u32
+        if sender == 0u32 || plen.to_u64() > NET_MAX_PACKET_BYTES {
+            continue
+        }
+        let decoded_ok: bool = if kind == 0u8 {
+            decode_sort_c2s(st.net_rx_buf.view_of()[0u64..plen.to_u64()]).is_some()
+        } else {
+            decode_directional_c2s(st.net_rx_buf.view_of()[0u64..plen.to_u64()]).is_some()
+        }
+        if !decoded_ok {
+            let pkt: Vec<u8> = encode_op_result_s2c(.InvalidData, "Malformed payload.")
+            let _ = marrow.Net.send_player(sender, co, pkt.view_of())
+        } else {
+            let (res, msg): (PayloadResult, str) = check_live_server_sender(mut st.rate_limiter, sender, t_ms)
+            let pkt: Vec<u8> = encode_op_result_s2c(res, msg)
+            let _ = marrow.Net.send_player(sender, co, pkt.view_of())
+        }
+    }
+}
+
+priv fn check_live_server_sender(
+    mut rl: ServerRateLimiter,
+    sender: u32,
+    t_ms: u64,
+) -> (PayloadResult, str) needs { marrow.WorldRead } {
+    if !rate_limiter_allow(mut rl, sender, t_ms) {
+        return (.InvalidData, "Rate limit exceeded.".clone())
+    }
+    let .Some(vitals) = marrow.WorldRead.player_vitals(sender) else {
+        return (.InvalidData, "Player not found.".clone())
+    }
+    if (vitals.flags & marrow.PLAYER_FLAG_DEAD) != 0u32 {
+        return (.InvalidData, "Player is not alive.".clone())
+    }
+    if vitals.game_mode == marrow.GAME_MODE_SPECTATOR {
+        return (.UnsupportedOp, "This operation is not available in spectator mode.".clone())
+    }
+    (.UnsupportedOp, "Server-side menu acceleration awaits Marrow core GAP-CS-4.".clone())
+}
+
+priv fn drain_s2c_op_result(mut st: LiveState, ch: str, kind: u8) needs { marrow.Net } {
+    let cid: u64 = marrow.channel_hash(ch)
+    let n: u32 = 0u32
+    while n < NET_MAX_DRAIN_PER_HOOK {
+        let .Some((_s, plen)) = marrow.Net.recv(cid, mut st.net_rx_buf.view_of_mut()) else { break }
+        n += 1u32
+        if plen.to_u64() <= NET_MAX_PACKET_BYTES {
+            if decode_op_result_s2c(st.net_rx_buf.view_of()[0u64..plen.to_u64()]) is .Some(p) {
+                let sgen: u64 = st.last_screen_gen
+                let fb: bool = st.config.use_client_fallback
+                let act: ClientResultAction = if kind == 0u8 {
+                    client_net_on_op_result(mut st.client_net.pending_sort, p.result, sgen, fb)
+                } else if kind == 1u8 {
+                    client_net_on_op_result(mut st.client_net.pending_fill, p.result, sgen, fb)
+                } else {
+                    client_net_on_op_result(mut st.client_net.pending_transfer, p.result, sgen, fb)
+                }
+                apply_s2c_error(mut st, act)
+            }
+        }
+    }
+}
+
+priv fn rebuild_state_overrides(mut st: LiveState) {
+    let ov: OverrideCache = std.mem.replace<OverrideCache>(mut st.overrides, override_cache_new())
+    override_cache_rebuild(mut ov, st.config)
+    st.overrides = move ov
+}
+
+priv fn render_state_config_screen(mut st: LiveState) -> ConfigScreenResult needs { marrow.Ui } {
+    let cs: ConfigScreenState = std.mem.replace<ConfigScreenState>(mut st.cfg_screen, config_screen_placeholder())
+    let res: ConfigScreenResult = render_config_screen(mut cs, st.labels)
+    st.cfg_screen = move cs
+    res
+}
+
+priv fn apply_s2c_error(mut st: LiveState, act: ClientResultAction) {
+    if act is .ShowError { result } {
+        let msg: str = label_for_payload_result(st.labels, result)
+        overlay_message_set(mut st.overlay_msg, msg, OVERLAY_MESSAGE_TICKS)
+    }
+}
+
+priv fn try_open_config_screen(mut st: LiveState) -> bool needs { marrow.Ui, marrow.Save, marrow.Assets } {
+    if st.cfg_screen.open && marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32() {
+        st.pending_open_ticks = 0u8
+        return true
+    }
+    if marrow.Ui.gui_screen_open() {
+        return false
+    }
+    if !marrow.Ui.open_local_screen(CONFIG_SCREEN_ID) {
+        return false
+    }
+    st.config = config_load()
+    st.labels = labels_load()
+    rebuild_state_overrides(mut st)
+    let dbg_on: bool = st.debug_enabled
+    let cfg_copy: Config = config_clone(st.config)
+    config_screen_open(mut st.cfg_screen, cfg_copy, dbg_on)
+    st.pending_open_ticks = 0u8
+    true
+}
+
+priv fn commit_and_close_config(mut st: LiveState, call_close: bool) needs { marrow.Ui, marrow.Save } {
+    let next: Config = config_clone(st.cfg_screen.draft)
+    config_validate(mut next)
+    config_save(next)
+    override_cache_rebuild(mut st.overrides, next)
+    st.config = move next
+    st.debug_enabled = st.cfg_screen.draft_debug
+    config_screen_reset_transient(mut st.cfg_screen)
+    st.pending_open_ticks = 0u8
+    marrow.Ui.set_focus(0u64)
+    if call_close && marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32() {
+        let _ = marrow.Ui.close_local_screen()
+    }
+}
+
+priv fn discard_and_close_config(mut st: LiveState, call_close: bool) needs { marrow.Ui } {
+    config_screen_reset_transient(mut st.cfg_screen)
+    st.pending_open_ticks = 0u8
+    marrow.Ui.set_focus(0u64)
+    if call_close && marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32() {
+        let _ = marrow.Ui.close_local_screen()
+    }
+}
+
+priv fn poll_pressed_key() -> Option<u32> needs { marrow.Input } {
+    let k: u32 = 32u32
+    while k <= 96u32 {
+        if marrow.Input.key_just_pressed(k) {
+            return .Some(k)
+        }
+        k += 1u32
+    }
+    k = 257u32
+    while k <= 301u32 {
+        if marrow.Input.key_just_pressed(k) {
+            return .Some(k)
+        }
+        k += 1u32
+    }
+    k = 340u32
+    while k <= 346u32 {
+        if marrow.Input.key_just_pressed(k) {
+            return .Some(k)
+        }
+        k += 1u32
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn trim_bounds(raw: [u8]) -> (u64, u64) {
+    let lo: u64 = 0u64
+    let hi: u64 = raw.len()
+    while lo < hi && (raw[lo] == ' ' || raw[lo] == '\t') {
+        lo += 1u64
+    }
+    while hi > lo && (raw[hi - 1u64] == ' ' || raw[hi - 1u64] == '\t' || raw[hi - 1u64] == '\r' || raw[hi - 1u64] == '\n') {
+        hi -= 1u64
+    }
+    (lo, hi)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn match_cmd_prefix(raw: [u8], lo: u64, hi: u64, prefix: str) -> u64 {
+    let pb: [u8] = prefix
+    if hi - lo < pb.len() {
+        return 0u64
+    }
+    let i: u64 = 0u64
+    while i < pb.len() {
+        if ascii_lower(raw[lo + i]) != pb[i] {
+            return 0u64
+        }
+        i += 1u64
+    }
+    lo + pb.len()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn slice_eq_ci(raw: [u8], lo: u64, hi: u64, lower: str) -> bool {
+    let tb: [u8] = lower
+    if hi < lo || hi - lo != tb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tb.len() {
+        if ascii_lower(raw[lo + i]) != tb[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}

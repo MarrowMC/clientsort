@@ -1,0 +1,436 @@
+namespace clientsort
+
+// Zero-allocation item comparison and sorting engine matching upstream
+// `SortOrder`, `StackComparison`, and `SingleUseOperator.stacksMatch`.
+// Uses iterative bottom-up stable merge sort so stack usage is O(1),
+// heap allocations are 0, and tie-breaking is always a strict weak ordering.
+
+/// Selects the active `SortOrder` from `cfg` and held modifier flags (`marrow.MOD_*`).
+///
+/// Priority matches upstream `AbstractContainerScreenMixin` and `SortButton`:
+/// `Shift` > `Ctrl`/`Super` (Cmd on macOS) > `Alt` > default.
+@budget(max_heap_allocs: 0)
+pub fn select_sort_order(cfg: Config, mods_mask: u8) -> SortOrder {
+    if (mods_mask & marrow.MOD_SHIFT) != 0u8 {
+        cfg.shift_sort_order
+    } else if (mods_mask & (marrow.MOD_CTRL | marrow.MOD_SUPER)) != 0u8 {
+        cfg.ctrl_sort_order
+    } else if (mods_mask & marrow.MOD_ALT) != 0u8 {
+        cfg.alt_sort_order
+    } else {
+        cfg.sort_order
+    }
+}
+
+/// Returns `true` when `a` and `b` match for Restock (`MatchTransfer`), matching upstream `stacksMatch`.
+@budget(max_heap_allocs: 0)
+pub fn stacks_match(a: SlotSnapshot, b: SlotSnapshot, always_match_by_type: bool) -> bool {
+    if slot_is_empty(a) || slot_is_empty(b) {
+        return false
+    }
+    if slot_same_item_same_components(a, b) {
+        return true
+    }
+    if a.item_hash == b.item_hash {
+        if always_match_by_type {
+            return true
+        }
+        return ((a.flags | b.flags) & SLOT_F_TYPE_MATCH) != 0u32
+    }
+    false
+}
+
+/// Converts a 24-bit `0x00RRGGBB` color to `(hue, saturation, brightness)` in `[0.0, 1.0]`,
+/// matching `java.awt.Color.RGBtoHSB`.
+@budget(max_heap_allocs: 0)
+pub fn rgb_to_hsb(rgb: u32) -> (f32, f32, f32) {
+    let r: u32 = (rgb >> 16u32) & 0xFFu32
+    let g: u32 = (rgb >> 8u32) & 0xFFu32
+    let b: u32 = rgb & 0xFFu32
+    let cmax: u32 = if r > g { r } else { g }
+    if b > cmax {
+        cmax = b
+    }
+    let cmin: u32 = if r < g { r } else { g }
+    if b < cmin {
+        cmin = b
+    }
+    let brightness: f32 = cmax.to_f32() / 255.0f32
+    let saturation: f32 = if cmax != 0u32 {
+        (cmax - cmin).to_f32() / cmax.to_f32()
+    } else {
+        0.0f32
+    }
+    let hue: f32 = if saturation == 0.0f32 {
+        0.0f32
+    } else {
+        let span: f32 = (cmax - cmin).to_f32()
+        let redc: f32 = (cmax - r).to_f32() / span
+        let greenc: f32 = (cmax - g).to_f32() / span
+        let bluec: f32 = (cmax - b).to_f32() / span
+        let h: f32 = if r == cmax {
+            bluec - greenc
+        } else if g == cmax {
+            2.0f32 + redc - bluec
+        } else {
+            4.0f32 + greenc - redc
+        }
+        let h6: f32 = h / 6.0f32
+        if h6 < 0.0f32 { h6 + 1.0f32 } else { h6 }
+    }
+    (hue, saturation, brightness)
+}
+
+/// Compares two stacks by empty-last rule and configured start/end override lists.
+///
+/// Matches upstream `SortOrder.comparePresetPriority`.
+@budget(max_heap_allocs: 0)
+pub fn compare_preset_priority(
+    a: SlotSnapshot,
+    b: SlotSnapshot,
+    use_start: bool,
+    use_end: bool,
+) -> i32 {
+    let ea: bool = slot_is_empty(a)
+    let eb: bool = slot_is_empty(b)
+    if ea {
+        return if eb { 0i32 } else { 1i32 }
+    }
+    if eb {
+        return -1i32
+    }
+    if use_start {
+        let sa: bool = a.start_rank != ORDER_ABSENT
+        let sb: bool = b.start_rank != ORDER_ABSENT
+        if sa || sb {
+            if sa && sb {
+                return cmp_i32(a.start_rank, b.start_rank)
+            }
+            return if sa { -1i32 } else { 1i32 }
+        }
+    }
+    if use_end {
+        let xa: bool = a.end_rank != ORDER_ABSENT
+        let xb: bool = b.end_rank != ORDER_ABSENT
+        if xa || xb {
+            if xa && xb {
+                return cmp_i32(a.end_rank, b.end_rank)
+            }
+            return if xa { 1i32 } else { -1i32 }
+        }
+    }
+    0i32
+}
+
+/// Five-stage tie-breaker matching upstream `StackComparison.compareEqualItems`:
+/// 1. Stack count (descending, skipped when `ignore_count` is `true`)
+/// 2. Explicit custom hover name (named before unnamed)
+/// 3. Tooltip lines (case-insensitive, line-by-line, fewer lines first)
+/// 4. Dye color HSB (when both items are dyeable; default `DEFAULT_DYE_RGB`)
+/// 5. Durability damage (ascending, least-damaged first)
+@budget(max_heap_allocs: 0)
+pub fn compare_equal_items(
+    a: SlotSnapshot,
+    b: SlotSnapshot,
+    text_arena: [u8],
+    ignore_count: bool,
+) -> i32 {
+    if !ignore_count {
+        let c: i32 = cmp_u32(b.count, a.count)
+        if c != 0i32 {
+            return c
+        }
+    }
+    // 2. Custom hover name presence
+    let na: bool = (a.flags & SLOT_F_CUSTOM_NAME) != 0u32
+    let nb: bool = (b.flags & SLOT_F_CUSTOM_NAME) != 0u32
+    if na != nb {
+        return if na { -1i32 } else { 1i32 }
+    }
+    // 3. Tooltip lines (newline-separated inside text_arena)
+    let tc: i32 = compare_tooltip_lines(a, b, text_arena)
+    if tc != 0i32 {
+        return tc
+    }
+    // 4. Dye color (symmetric check preserves strict weak ordering)
+    let da: bool = (a.flags & SLOT_F_DYEABLE) != 0u32
+    let db: bool = (b.flags & SLOT_F_DYEABLE) != 0u32
+    if da && db {
+        let rgb_a: u32 = if (a.flags & SLOT_F_HAS_DYE) != 0u32 { a.dye_rgb } else { DEFAULT_DYE_RGB }
+        let rgb_b: u32 = if (b.flags & SLOT_F_HAS_DYE) != 0u32 { b.dye_rgb } else { DEFAULT_DYE_RGB }
+        let (ha, sa, ba): (f32, f32, f32) = rgb_to_hsb(rgb_a)
+        let (hb, sb, bb): (f32, f32, f32) = rgb_to_hsb(rgb_b)
+        let ch: i32 = cmp_f32(ha, hb)
+        if ch != 0i32 { return ch }
+        let cs: i32 = cmp_f32(sa, sb)
+        if cs != 0i32 { return cs }
+        let cb: i32 = cmp_f32(ba, bb)
+        if cb != 0i32 { return cb }
+    }
+    // 5. Damage (ascending)
+    cmp_u32(a.damage, b.damage)
+}
+
+/// Compares two slots `a` and `b` under `order`, using precomputed `total_a`/`total_b` for `.Quantity`.
+@budget(max_heap_allocs: 0)
+pub fn compare_slots_for_order(
+    order: SortOrder,
+    a: SlotSnapshot,
+    b: SlotSnapshot,
+    total_a: u64,
+    total_b: u64,
+    text_arena: [u8],
+    use_start: bool,
+    use_end: bool,
+) -> i32 {
+    if order == .None {
+        return 0i32
+    }
+    let p: i32 = compare_preset_priority(a, b, use_start, use_end)
+    if p != 0i32 {
+        return p
+    }
+    if slot_is_empty(a) && slot_is_empty(b) {
+        return 0i32
+    }
+    match order {
+        .None => 0i32,
+        .Alphabet => {
+            let (ao, al): (u64, u64) = safe_span(text_arena.len(), a.name_off, a.name_len)
+            let (bo, bl): (u64, u64) = safe_span(text_arena.len(), b.name_off, b.name_len)
+            if al == 0u64 || bl == 0u64 {
+                if al == 0u64 && bl == 0u64 {
+                    return compare_equal_items(a, b, text_arena, false)
+                }
+                return if al == 0u64 { 1i32 } else { -1i32 }
+            }
+            let nc: i32 = bytes_cmp_ci(text_arena[ao..ao + al], text_arena[bo..bo + bl])
+            if nc != 0i32 {
+                return nc
+            }
+            compare_equal_items(a, b, text_arena, false)
+        },
+        .Creative => {
+            let vc: i32 = cmp_i32(a.creative_pos, b.creative_pos)
+            if vc != 0i32 {
+                return vc
+            }
+            compare_equal_items(a, b, text_arena, false)
+        },
+        .Quantity => {
+            let qc: i32 = cmp_u64(total_b, total_a)
+            if qc != 0i32 {
+                return qc
+            }
+            // Count-ignorant comparison first (matches upstream `copyWithCount(1)` for distinct
+            // stacks while keeping strict weak ordering across equal-total groups), then group
+            // identical `(item_hash, eq_id)`, then descending stack size.
+            let ec: i32 = compare_equal_items(a, b, text_arena, true)
+            if ec != 0i32 {
+                return ec
+            }
+            let ic: i32 = cmp_u64(a.item_hash, b.item_hash)
+            if ic != 0i32 {
+                return ic
+            }
+            let kc: i32 = cmp_u64(a.eq_id, b.eq_id)
+            if kc != 0i32 {
+                return kc
+            }
+            cmp_u32(b.count, a.count)
+        },
+        .RawId => {
+            let vc: i32 = cmp_i32(a.raw_id, b.raw_id)
+            if vc != 0i32 {
+                return vc
+            }
+            compare_equal_items(a, b, text_arena, false)
+        },
+    }
+}
+
+/// Computes a sorted permutation `out_key[0..count]` over `stacks[0..count]`.
+///
+/// `out_key[dst]` is the source index in `0..count` whose stack belongs at `dst`.
+/// `totals` and `tmp` must each have length `>= count`. Zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn compute_sort_key(
+    order: SortOrder,
+    stacks: [SlotSnapshot],
+    count: u64,
+    text_arena: [u8],
+    use_start: bool,
+    use_end: bool,
+    mut totals: [u64],
+    mut out_key: [u16],
+    mut tmp: [u16],
+) {
+    let n: u64 = count
+    if n > stacks.len() { n = stacks.len() }
+    if n > out_key.len() { n = out_key.len() }
+    if n > tmp.len() { n = tmp.len() }
+    if n > totals.len() { n = totals.len() }
+
+    let i: u64 = 0u64
+    while i < n {
+        out_key[i] = i.to_u16()
+        totals[i] = 0u64
+        i += 1u64
+    }
+    if order == .None || n <= 1u64 {
+        return
+    }
+
+    if order == .Quantity {
+        i = 0u64
+        while i < n {
+            if !slot_is_empty(stacks[i]) {
+                let h: u64 = stacks[i].item_hash
+                let sum: u64 = 0u64
+                let j: u64 = 0u64
+                while j < n {
+                    if !slot_is_empty(stacks[j]) && stacks[j].item_hash == h {
+                        sum += stacks[j].count.to_u64()
+                    }
+                    j += 1u64
+                }
+                totals[i] = sum
+            }
+            i += 1u64
+        }
+    }
+
+    // Bottom-up iterative stable merge sort (O(n log n), O(1) stack, 0 heap allocs).
+    let width: u64 = 1u64
+    while width < n {
+        let left: u64 = 0u64
+        while left < n {
+            let mid: u64 = if left + width < n { left + width } else { n }
+            let right: u64 = if mid + width < n { mid + width } else { n }
+            let li: u64 = left
+            let ri: u64 = mid
+            let di: u64 = left
+            while li < mid && ri < right {
+                let ia: u64 = out_key[li].to_u64()
+                let ib: u64 = out_key[ri].to_u64()
+                let c: i32 = compare_slots_for_order(
+                    order,
+                    stacks[ia],
+                    stacks[ib],
+                    totals[ia],
+                    totals[ib],
+                    text_arena,
+                    use_start,
+                    use_end,
+                )
+                if c <= 0i32 {
+                    tmp[di] = out_key[li]
+                    li += 1u64
+                } else {
+                    tmp[di] = out_key[ri]
+                    ri += 1u64
+                }
+                di += 1u64
+            }
+            while li < mid {
+                tmp[di] = out_key[li]
+                li += 1u64
+                di += 1u64
+            }
+            while ri < right {
+                tmp[di] = out_key[ri]
+                ri += 1u64
+                di += 1u64
+            }
+            let k: u64 = left
+            while k < right {
+                out_key[k] = tmp[k]
+                k += 1u64
+            }
+            left = right
+        }
+        width = width * 2u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn compare_tooltip_lines(a: SlotSnapshot, b: SlotSnapshot, arena: [u8]) -> i32 {
+    let (ao, al): (u64, u64) = safe_span(arena.len(), a.tip_off, a.tip_len)
+    let (bo, bl): (u64, u64) = safe_span(arena.len(), b.tip_off, b.tip_len)
+    if al == 0u64 && bl == 0u64 {
+        return 0i32
+    }
+    if al == 0u64 {
+        return -1i32
+    }
+    if bl == 0u64 {
+        return 1i32
+    }
+    let a_end: u64 = ao + al
+    let b_end: u64 = bo + bl
+    let pa: u64 = ao
+    let pb: u64 = bo
+    let has_a: bool = true
+    let has_b: bool = true
+    while has_a {
+        if !has_b {
+            return 1i32
+        }
+        let ea: u64 = pa
+        while ea < a_end && arena[ea] != '\n' {
+            ea += 1u64
+        }
+        let eb: u64 = pb
+        while eb < b_end && arena[eb] != '\n' {
+            eb += 1u64
+        }
+        let c: i32 = bytes_cmp_ci(arena[pa..ea], arena[pb..eb])
+        if c != 0i32 {
+            return c
+        }
+        if ea < a_end {
+            pa = ea + 1u64
+            has_a = true
+        } else {
+            has_a = false
+        }
+        if eb < b_end {
+            pb = eb + 1u64
+            has_b = true
+        } else {
+            has_b = false
+        }
+    }
+    if has_b { -1i32 } else { 0i32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn safe_span(arena_len: u64, off: u32, len: u16) -> (u64, u64) {
+    let o: u64 = off.to_u64()
+    let l: u64 = len.to_u64()
+    if o >= arena_len || l == 0u64 {
+        return (0u64, 0u64)
+    }
+    let avail: u64 = arena_len - o
+    (o, if l <= avail { l } else { avail })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cmp_i32(a: i32, b: i32) -> i32 {
+    if a < b { -1i32 } else if a > b { 1i32 } else { 0i32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cmp_u32(a: u32, b: u32) -> i32 {
+    if a < b { -1i32 } else if a > b { 1i32 } else { 0i32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cmp_u64(a: u64, b: u64) -> i32 {
+    if a < b { -1i32 } else if a > b { 1i32 } else { 0i32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cmp_f32(a: f32, b: f32) -> i32 {
+    if a < b { -1i32 } else if a > b { 1i32 } else { 0i32 }
+}

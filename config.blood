@@ -1,0 +1,1310 @@
+namespace clientsort
+
+// Client `Config` and server `ServerConfig`, validators, `config/clientsort.bcfg`
+// persistence via `marrow.Save`, keybind string codecs, and cached item-registry /
+// override / tag lookup tables.
+
+/// Minimum `interactionInterval` in milliseconds.
+pub const INTERACTION_INTERVAL_MIN: i32 = 1i32
+/// Maximum `interactionInterval` in milliseconds.
+pub const INTERACTION_INTERVAL_MAX: i32 = 1000i32
+/// Default `interactionInterval` in milliseconds.
+pub const INTERACTION_INTERVAL_DEFAULT: i32 = 10i32
+/// Minimum `autoOpDelayPlayer` / `autoOpDelayContainer` in ticks.
+pub const AUTO_OP_DELAY_MIN: i32 = 0i32
+/// Maximum `autoOpDelayPlayer` / `autoOpDelayContainer` in ticks.
+pub const AUTO_OP_DELAY_MAX: i32 = 40i32
+/// Default `autoOpDelayPlayer` / `autoOpDelayContainer` in ticks.
+pub const AUTO_OP_DELAY_DEFAULT: i32 = 2i32
+/// Minimum `soundInterval` in milliseconds.
+pub const SOUND_INTERVAL_MIN: i32 = 1i32
+/// Maximum `soundInterval` in milliseconds.
+pub const SOUND_INTERVAL_MAX: i32 = 100i32
+/// Default `soundInterval` in milliseconds.
+pub const SOUND_INTERVAL_DEFAULT: i32 = 1i32
+/// Minimum sound pitch.
+pub const SOUND_PITCH_MIN: f32 = 0.5f32
+/// Maximum sound pitch.
+pub const SOUND_PITCH_MAX: f32 = 2.0f32
+/// Default minimum sound pitch.
+pub const SOUND_PITCH_MIN_DEFAULT: f32 = 0.5f32
+/// Default maximum sound pitch.
+pub const SOUND_PITCH_MAX_DEFAULT: f32 = 2.0f32
+/// Minimum sound volume.
+pub const SOUND_VOLUME_MIN: f32 = 0.0f32
+/// Maximum sound volume.
+pub const SOUND_VOLUME_MAX: f32 = 1.0f32
+/// Default sound volume.
+pub const SOUND_VOLUME_DEFAULT: f32 = 0.2f32
+/// Default interaction sound identifier.
+pub const INTERACTION_SOUND_DEFAULT: str = "minecraft:block.note_block.xylophone"
+/// Default layout offset X.
+pub const LAYOUT_OFFSET_X_DEFAULT: i32 = -4i32
+/// Default layout offset Y.
+pub const LAYOUT_OFFSET_Y_DEFAULT: i32 = 0i32
+/// Default server stack-size mismatch threshold.
+pub const VALIDATE_STACK_SIZE_THRESHOLD_DEFAULT: i32 = 32i32
+/// Maximum entries in `startOverrideItems`, `endOverrideItems`, `typeMatchTags`, or `screenClassBlacklist`.
+pub const MAX_CONFIG_LIST_ITEMS: u64 = 256u64
+/// Display filename for persisted Marrow config.
+pub const CONFIG_FILE_NAME: str = "clientsort.bcfg"
+
+priv const CFG_ABSENT: str = "__clientsort_absent_sentinel__"
+priv const CFG_SCHEMA_VERSION: str = "1"
+
+/// Complete client configuration matching upstream `Config.Options` (plus `keybinds` and `dark_mode_buttons`).
+pub struct Config {
+    /// Minimum ms between client-side click events (`1..=1000`, default `10`).
+    pub interaction_interval: i32
+    /// Prefer server-accelerated operations when the server supports them (default `true`).
+    pub use_server_acceleration: bool
+    /// Retry with client-side clicks when a server-accelerated operation fails (default `false`).
+    pub use_client_fallback: bool
+    /// Cache creative search-tab order in memory (default `true`).
+    pub optimize_creative_sorting: bool
+    /// Delay in ticks before running player-inventory `autoOp` (`0..=40`, default `2`).
+    pub auto_op_delay_player: i32
+    /// Delay in ticks before running container `autoOp` (`0..=40`, default `2`).
+    pub auto_op_delay_container: i32
+    /// How the player hotbar is scoped (default `.Hotbar`).
+    pub hotbar_scope: HotbarScope
+    /// How extra player slots (`container_slot > 35`) are scoped (default `.None`).
+    pub extra_slot_scope: ExtraSlotScope
+    /// `true` when playing on a 1.21.1-or-earlier server where bundles load on RMB (default `false`).
+    pub bundles_use_right_click: bool
+    /// Scan source slots backwards during transfer operations (default `true`).
+    pub transfer_reverse_order: bool
+    /// Always ignore components when matching items in Restock (default `false`).
+    pub always_match_by_type: bool
+    /// Item tag paths (or `ns:path`) matched by item type only when `always_match_by_type` is `false`.
+    pub type_match_tags: Vec<str>
+    /// Default sort order (default `.Creative`).
+    pub sort_order: SortOrder
+    /// Sort order while holding Shift (default `.Quantity`).
+    pub shift_sort_order: SortOrder
+    /// Sort order while holding Ctrl/Cmd (default `.Alphabet`).
+    pub ctrl_sort_order: SortOrder
+    /// Sort order while holding Alt (default `.RawId`).
+    pub alt_sort_order: SortOrder
+    /// Whether `start_override_items` is applied (default `true`).
+    pub use_start_overrides: bool
+    /// Item identifiers always sorted to the start, in priority order.
+    pub start_override_items: Vec<str>
+    /// Whether `end_override_items` is applied (default `true`).
+    pub use_end_overrides: bool
+    /// Item identifiers always sorted to the end, in priority order.
+    pub end_override_items: Vec<str>
+    /// Play interaction sounds during client-side sorting (default `false`).
+    pub play_sound_sort: bool
+    /// Play interaction sounds during client-side fill/transfer operations (default `false`).
+    pub play_sound_other: bool
+    /// `SoundEvent` identifier (default `"minecraft:block.note_block.xylophone"`).
+    pub interaction_sound: str
+    /// Minimum ms between starting interaction sounds (`1..=100`, default `1`).
+    pub sound_interval: i32
+    /// Starting pitch for interaction sounds (`0.5..=2.0`, default `0.5`).
+    pub sound_pitch_min: f32
+    /// Ending pitch for interaction sounds (`0.5..=2.0`, default `2.0`).
+    pub sound_pitch_max: f32
+    /// Interaction sound volume (`0.0..=1.0`, default `0.2`).
+    pub sound_volume: f32
+    /// Allow overlapping interaction sounds (default `true`).
+    pub allow_sound_overlap: bool
+    /// Show inline trigger buttons on container screens (default `true`).
+    pub show_buttons: bool
+    /// Show hover tooltips on inline trigger buttons (default `false`).
+    pub show_button_tooltips: bool
+    /// Anchor trigger buttons to the left side of the inventory (default `false`).
+    pub anchor_buttons_left: bool
+    /// Justify trigger buttons to top/left rather than bottom/right (default `true`).
+    pub justify_buttons_top_left: bool
+    /// Arrange trigger buttons horizontally rather than vertically (default `false`).
+    pub buttons_horizontal: bool
+    /// Use the bundled `clientsort-dark-mode` 13x13 trigger-button sprites (default `false`).
+    pub dark_mode_buttons: bool
+    /// First button operation (default `.Sort`).
+    pub first_button_op: Operation
+    /// Second button operation (default `.StackFill`).
+    pub second_button_op: Operation
+    /// Third button operation (default `.MatchTransfer`).
+    pub third_button_op: Operation
+    /// Fourth button operation (default `.Transfer`).
+    pub fourth_button_op: Operation
+    /// Default button-group offset in logical GUI pixels (default `(-4, 0)`).
+    pub layout_offset: Vec2i
+    /// Per-class (and optional per-title) client policies, sorted by key.
+    pub class_policies: Vec<ClassPolicy>
+    /// Screen class names where trigger buttons are suppressed, sorted.
+    pub screen_class_blacklist: Vec<str>
+    /// Configured keybinds (mirrors `KeybindManager.KEYBINDS`).
+    pub keybinds: KeybindSet
+}
+
+/// Server-side configuration matching upstream `ServerConfig.Options`.
+pub struct ServerConfig {
+    /// Enable post-operation validation and automatic blacklisting on dedicated servers (default `false`).
+    pub validation_active_server: bool
+    /// Flag mismatched item type/components in post-operation validation (default `true`).
+    pub validate_item_type: bool
+    /// Flag mismatched stack size in post-operation validation (default `true`).
+    pub validate_stack_size: bool
+    /// Minimum count delta considered invalid when `validate_stack_size` is `true` (default `32`).
+    pub validate_stack_size_threshold: i32
+    /// Always log unexpected post-operation results even when auto-blacklisting is off (default `true`).
+    pub always_log_unexpected_results: bool
+    /// Per-class server-acceleration policies, sorted by class name.
+    pub class_policies: Vec<ServerClassPolicy>
+}
+
+/// One `(item_hash, raw_id)` entry in `RawIdCache`.
+@derive(Copy, Eq)
+pub struct RawIdEntry {
+    /// Canonical `xxh64("ns:path", 0)` item identifier hash.
+    pub item_hash: u64
+    /// Raw integer ID (`BuiltInRegistries.ITEM.getId`).
+    pub raw_id: i32
+}
+
+/// Sorted lookup cache mapping `item_hash` -> `BuiltInRegistries.ITEM` raw ID.
+pub struct RawIdCache {
+    /// Sorted by `item_hash` for zero-alloc O(log n) lookup.
+    pub entries: Vec<RawIdEntry>
+    /// `true` once populated from `marrow.Data.registry_ids("minecraft:item")`.
+    pub loaded: bool
+}
+
+/// Pre-hashed item-override and tag-matching cache derived from `Config`.
+pub struct OverrideCache {
+    /// `xxh64` hashes of normalized `start_override_items` in priority order.
+    pub start_hashes: Vec<u64>
+    /// `xxh64` hashes of normalized `end_override_items` in priority order.
+    pub end_hashes: Vec<u64>
+    /// `xxh64` hashes of candidate tag identifiers (`ns:path`, or `minecraft:<path>` and `c:<path>`).
+    pub tag_hashes: Vec<u64>
+    /// `xxh64` hash of normalized `interaction_sound` (`0` when invalid).
+    pub sound_hash: u64
+}
+
+/// Returns the default `typeMatchTags` list matching upstream.
+pub fn default_type_match_tags() -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(3u64)
+    out.push("enchantable/weapon".clone())
+    out.push("enchantable/mining".clone())
+    out.push("enchantable/armor".clone())
+    out
+}
+
+/// Returns upstream default client `Config`.
+pub fn config_default() -> Config {
+    Config {
+        interaction_interval: INTERACTION_INTERVAL_DEFAULT
+        use_server_acceleration: true
+        use_client_fallback: false
+        optimize_creative_sorting: true
+        auto_op_delay_player: AUTO_OP_DELAY_DEFAULT
+        auto_op_delay_container: AUTO_OP_DELAY_DEFAULT
+        hotbar_scope: .Hotbar
+        extra_slot_scope: .None
+        bundles_use_right_click: false
+        transfer_reverse_order: true
+        always_match_by_type: false
+        type_match_tags: default_type_match_tags()
+        sort_order: .Creative
+        shift_sort_order: .Quantity
+        ctrl_sort_order: .Alphabet
+        alt_sort_order: .RawId
+        use_start_overrides: true
+        start_override_items: Vec.new<str>()
+        use_end_overrides: true
+        end_override_items: Vec.new<str>()
+        play_sound_sort: false
+        play_sound_other: false
+        interaction_sound: INTERACTION_SOUND_DEFAULT.clone()
+        sound_interval: SOUND_INTERVAL_DEFAULT
+        sound_pitch_min: SOUND_PITCH_MIN_DEFAULT
+        sound_pitch_max: SOUND_PITCH_MAX_DEFAULT
+        sound_volume: SOUND_VOLUME_DEFAULT
+        allow_sound_overlap: true
+        show_buttons: true
+        show_button_tooltips: false
+        anchor_buttons_left: false
+        justify_buttons_top_left: true
+        buttons_horizontal: false
+        dark_mode_buttons: false
+        first_button_op: .Sort
+        second_button_op: .StackFill
+        third_button_op: .MatchTransfer
+        fourth_button_op: .Transfer
+        layout_offset: vec2i(LAYOUT_OFFSET_X_DEFAULT, LAYOUT_OFFSET_Y_DEFAULT)
+        class_policies: default_class_policies()
+        screen_class_blacklist: default_screen_blacklist()
+        keybinds: keybind_set_default()
+    }
+}
+
+/// Returns upstream default `ServerConfig`.
+pub fn server_config_default() -> ServerConfig {
+    ServerConfig {
+        validation_active_server: false
+        validate_item_type: true
+        validate_stack_size: true
+        validate_stack_size_threshold: VALIDATE_STACK_SIZE_THRESHOLD_DEFAULT
+        always_log_unexpected_results: true
+        class_policies: default_server_class_policies()
+    }
+}
+
+/// Deep-clones a `Config`.
+pub fn config_clone(c: Config) -> Config {
+    let cps: Vec<ClassPolicy> = Vec.with_capacity<ClassPolicy>(c.class_policies.len())
+    let i: u64 = 0u64
+    while i < c.class_policies.len() {
+        cps.push(class_policy_clone(c.class_policies[i]))
+        i += 1u64
+    }
+    Config {
+        interaction_interval: c.interaction_interval
+        use_server_acceleration: c.use_server_acceleration
+        use_client_fallback: c.use_client_fallback
+        optimize_creative_sorting: c.optimize_creative_sorting
+        auto_op_delay_player: c.auto_op_delay_player
+        auto_op_delay_container: c.auto_op_delay_container
+        hotbar_scope: c.hotbar_scope
+        extra_slot_scope: c.extra_slot_scope
+        bundles_use_right_click: c.bundles_use_right_click
+        transfer_reverse_order: c.transfer_reverse_order
+        always_match_by_type: c.always_match_by_type
+        type_match_tags: clone_str_vec(c.type_match_tags.view_of())
+        sort_order: c.sort_order
+        shift_sort_order: c.shift_sort_order
+        ctrl_sort_order: c.ctrl_sort_order
+        alt_sort_order: c.alt_sort_order
+        use_start_overrides: c.use_start_overrides
+        start_override_items: clone_str_vec(c.start_override_items.view_of())
+        use_end_overrides: c.use_end_overrides
+        end_override_items: clone_str_vec(c.end_override_items.view_of())
+        play_sound_sort: c.play_sound_sort
+        play_sound_other: c.play_sound_other
+        interaction_sound: c.interaction_sound.clone()
+        sound_interval: c.sound_interval
+        sound_pitch_min: c.sound_pitch_min
+        sound_pitch_max: c.sound_pitch_max
+        sound_volume: c.sound_volume
+        allow_sound_overlap: c.allow_sound_overlap
+        show_buttons: c.show_buttons
+        show_button_tooltips: c.show_button_tooltips
+        anchor_buttons_left: c.anchor_buttons_left
+        justify_buttons_top_left: c.justify_buttons_top_left
+        buttons_horizontal: c.buttons_horizontal
+        dark_mode_buttons: c.dark_mode_buttons
+        first_button_op: c.first_button_op
+        second_button_op: c.second_button_op
+        third_button_op: c.third_button_op
+        fourth_button_op: c.fourth_button_op
+        layout_offset: c.layout_offset
+        class_policies: move cps
+        screen_class_blacklist: clone_str_vec(c.screen_class_blacklist.view_of())
+        keybinds: c.keybinds
+    }
+}
+
+/// Returns `true` when two `Config` values match across every field.
+pub fn config_eq(a: Config, b: Config) -> bool {
+    if a.interaction_interval != b.interaction_interval
+        || a.use_server_acceleration != b.use_server_acceleration
+        || a.use_client_fallback != b.use_client_fallback
+        || a.optimize_creative_sorting != b.optimize_creative_sorting
+        || a.auto_op_delay_player != b.auto_op_delay_player
+        || a.auto_op_delay_container != b.auto_op_delay_container
+        || a.hotbar_scope != b.hotbar_scope
+        || a.extra_slot_scope != b.extra_slot_scope
+        || a.bundles_use_right_click != b.bundles_use_right_click
+        || a.transfer_reverse_order != b.transfer_reverse_order
+        || a.always_match_by_type != b.always_match_by_type
+        || a.sort_order != b.sort_order
+        || a.shift_sort_order != b.shift_sort_order
+        || a.ctrl_sort_order != b.ctrl_sort_order
+        || a.alt_sort_order != b.alt_sort_order
+        || a.use_start_overrides != b.use_start_overrides
+        || a.use_end_overrides != b.use_end_overrides
+        || a.play_sound_sort != b.play_sound_sort
+        || a.play_sound_other != b.play_sound_other
+        || a.interaction_sound != b.interaction_sound
+        || a.sound_interval != b.sound_interval
+        || a.sound_pitch_min != b.sound_pitch_min
+        || a.sound_pitch_max != b.sound_pitch_max
+        || a.sound_volume != b.sound_volume
+        || a.allow_sound_overlap != b.allow_sound_overlap
+        || a.show_buttons != b.show_buttons
+        || a.show_button_tooltips != b.show_button_tooltips
+        || a.anchor_buttons_left != b.anchor_buttons_left
+        || a.justify_buttons_top_left != b.justify_buttons_top_left
+        || a.buttons_horizontal != b.buttons_horizontal
+        || a.dark_mode_buttons != b.dark_mode_buttons
+        || a.first_button_op != b.first_button_op
+        || a.second_button_op != b.second_button_op
+        || a.third_button_op != b.third_button_op
+        || a.fourth_button_op != b.fourth_button_op
+        || a.layout_offset != b.layout_offset
+        || a.keybinds != b.keybinds
+    {
+        return false
+    }
+    if !str_vec_eq(a.type_match_tags.view_of(), b.type_match_tags.view_of())
+        || !str_vec_eq(a.start_override_items.view_of(), b.start_override_items.view_of())
+        || !str_vec_eq(a.end_override_items.view_of(), b.end_override_items.view_of())
+        || !str_vec_eq(a.screen_class_blacklist.view_of(), b.screen_class_blacklist.view_of())
+    {
+        return false
+    }
+    if a.class_policies.len() != b.class_policies.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.class_policies.len() {
+        if !class_policy_eq(a.class_policies[i], b.class_policies[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `first..fourth_button_op` are all distinct.
+@budget(max_heap_allocs: 0)
+pub fn button_ops_are_unique(a: Operation, b: Operation, c: Operation, d: Operation) -> bool {
+    a != b && a != c && a != d && b != c && b != d && c != d
+}
+
+/// Returns the 4 button operations as an array in configured order.
+@budget(max_heap_allocs: 0)
+pub fn config_button_ops(cfg: Config) -> [Operation; 4] {
+    [cfg.first_button_op, cfg.second_button_op, cfg.third_button_op, cfg.fourth_button_op]
+}
+
+/// Repairs `first..fourth_button_op` deterministically so every `Operation` appears exactly once.
+@budget(max_heap_allocs: 0)
+pub fn validate_unique_button_ops(mut cfg: Config) {
+    let ops: [Operation; 4] = [cfg.first_button_op, cfg.second_button_op, cfg.third_button_op, cfg.fourth_button_op]
+    let used: [bool; 4] = [false, false, false, false]
+    let dup: [bool; 4] = [false, false, false, false]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let ord: u64 = op_to_u32(ops[i]).to_u64()
+        if used[ord] {
+            dup[i] = true
+        } else {
+            used[ord] = true
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < 4u64 {
+        if dup[i] {
+            let k: u64 = 0u64
+            while k < 4u64 {
+                if !used[k] {
+                    used[k] = true
+                    ops[i] = op_from_u32(k.to_u32()) ?? .Sort
+                    break
+                }
+                k += 1u64
+            }
+        }
+        i += 1u64
+    }
+    cfg.first_button_op = ops[0u64]
+    cfg.second_button_op = ops[1u64]
+    cfg.third_button_op = ops[2u64]
+    cfg.fourth_button_op = ops[3u64]
+}
+
+/// Clamps and sanitizes every field of `cfg` in place (matches upstream `Config.validate()`).
+pub fn config_validate(mut cfg: Config) {
+    cfg.interaction_interval = clamp_i32(cfg.interaction_interval, INTERACTION_INTERVAL_MIN, INTERACTION_INTERVAL_MAX)
+    cfg.auto_op_delay_player = clamp_i32(cfg.auto_op_delay_player, AUTO_OP_DELAY_MIN, AUTO_OP_DELAY_MAX)
+    cfg.auto_op_delay_container = clamp_i32(cfg.auto_op_delay_container, AUTO_OP_DELAY_MIN, AUTO_OP_DELAY_MAX)
+    let snd: str = cfg.interaction_sound.trim()
+    if is_valid_identifier(snd) {
+        cfg.interaction_sound = move snd
+    } else {
+        cfg.interaction_sound = INTERACTION_SOUND_DEFAULT.clone()
+    }
+    cfg.sound_interval = clamp_i32(cfg.sound_interval, SOUND_INTERVAL_MIN, SOUND_INTERVAL_MAX)
+    let pmax: f32 = clamp_f32_safe(cfg.sound_pitch_max, SOUND_PITCH_MIN, SOUND_PITCH_MAX, SOUND_PITCH_MAX_DEFAULT)
+    let pmin: f32 = clamp_f32_safe(cfg.sound_pitch_min, SOUND_PITCH_MIN, pmax, SOUND_PITCH_MIN_DEFAULT)
+    cfg.sound_pitch_min = pmin
+    cfg.sound_pitch_max = clamp_f32_safe(pmax, pmin, SOUND_PITCH_MAX, SOUND_PITCH_MAX_DEFAULT)
+    cfg.sound_volume = clamp_f32_safe(cfg.sound_volume, SOUND_VOLUME_MIN, SOUND_VOLUME_MAX, SOUND_VOLUME_DEFAULT)
+    validate_unique_button_ops(mut cfg)
+    cfg.layout_offset = vec2i(
+        clamp_i32(cfg.layout_offset.x, -4096i32, 4096i32),
+        clamp_i32(cfg.layout_offset.y, -4096i32, 4096i32),
+    )
+    cfg.type_match_tags = sanitize_str_list(cfg.type_match_tags.view_of(), false, false)
+    cfg.start_override_items = sanitize_str_list(cfg.start_override_items.view_of(), true, false)
+    cfg.end_override_items = sanitize_str_list(cfg.end_override_items.view_of(), true, false)
+    cfg.screen_class_blacklist = sanitize_str_list(cfg.screen_class_blacklist.view_of(), false, true)
+
+    let valid_cps: Vec<ClassPolicy> = Vec.with_capacity<ClassPolicy>(cfg.class_policies.len())
+    let i: u64 = 0u64
+    while i < cfg.class_policies.len() {
+        upsert_class_policy(mut valid_cps, class_policy_clone(cfg.class_policies[i]))
+        i += 1u64
+    }
+    cfg.class_policies = move valid_cps
+    cfg.keybinds = sanitize_keybind_set(cfg.keybinds)
+}
+
+/// Clamps and sanitizes every field of `scfg` in place.
+pub fn server_config_validate(mut scfg: ServerConfig) {
+    scfg.validate_stack_size_threshold = clamp_i32(scfg.validate_stack_size_threshold, 1i32, 1000000i32)
+    let clean: Vec<ServerClassPolicy> = Vec.with_capacity<ServerClassPolicy>(scfg.class_policies.len())
+    let i: u64 = 0u64
+    while i < scfg.class_policies.len() {
+        let p: ServerClassPolicy = server_policy_clone(scfg.class_policies[i])
+        let cls: str = upgrade_legacy_class_name(p.class_name)
+        if is_valid_policy_class_name(cls) && clean.len() < MAX_POLICIES {
+            let replaced: bool = false
+            let j: u64 = 0u64
+            while j < clean.len() {
+                if clean[j].class_name == cls {
+                    clean[j] = ServerClassPolicy {
+                        class_name: cls.clone()
+                        sort_enabled: p.sort_enabled
+                        stack_fill_enabled: p.stack_fill_enabled
+                        transfer_enabled: p.transfer_enabled
+                        last_auto_edit_time: p.last_auto_edit_time.clone()
+                        last_auto_edit_reason: p.last_auto_edit_reason.clone()
+                    }
+                    replaced = true
+                    break
+                }
+                j += 1u64
+            }
+            if !replaced {
+                clean.push(ServerClassPolicy {
+                    class_name: move cls
+                    sort_enabled: p.sort_enabled
+                    stack_fill_enabled: p.stack_fill_enabled
+                    transfer_enabled: p.transfer_enabled
+                    last_auto_edit_time: p.last_auto_edit_time
+                    last_auto_edit_reason: p.last_auto_edit_reason
+                })
+            }
+        }
+        i += 1u64
+    }
+    sort_server_policies(mut clean)
+    scfg.class_policies = move clean
+}
+
+/// Encodes a `KeyBind` for `.bcfg` storage (`"none"`, `"key:<code>"`, or `"mouse:<btn>"`).
+pub fn keybind_to_cfg_str(kb: KeyBind) -> str {
+    match kb.kind {
+        .Unbound => "none".clone(),
+        .Keyboard => "key:${kb.code}",
+        .Mouse => "mouse:${kb.code}",
+    }
+}
+
+/// Parses a `KeyBind` from `.bcfg` storage, returning `fallback` on invalid input.
+pub fn keybind_from_cfg_str(s: str, fallback: KeyBind) -> KeyBind {
+    let t: str = s.trim()
+    if t.is_empty() || ascii_eq_ci(t, "none") || ascii_eq_ci(t, "unbound") || ascii_eq_ci(t, "key.keyboard.unknown") {
+        return keybind_unbound()
+    }
+    if t.starts_with("key:") {
+        let rest: str = t[4u64..t.len()].clone()
+        let v: i32 = parse_i32_or(rest, -1i32)
+        return if v > 0i32 && v <= 512i32 { keybind_key(v.to_u32()) } else { fallback }
+    }
+    if t.starts_with("mouse:") {
+        let rest: str = t[6u64..t.len()].clone()
+        let v: i32 = parse_i32_or(rest, -1i32)
+        return if v >= 0i32 && v <= 7i32 { keybind_mouse(v) } else { fallback }
+    }
+    fallback
+}
+
+/// Formats a `KeyBind` as a human-readable Minecraft-style label.
+pub fn keybind_display_name(kb: KeyBind) -> str {
+    match kb.kind {
+        .Unbound => "Not Bound".clone(),
+        .Mouse => {
+            if kb.code == MOUSE_LEFT { "Left Button".clone() }
+            else if kb.code == MOUSE_RIGHT { "Right Button".clone() }
+            else if kb.code == MOUSE_MIDDLE { "Middle Button".clone() }
+            else { "Button ${kb.code + 1i32}" }
+        },
+        .Keyboard => {
+            let c: i32 = kb.code
+            if c >= 65i32 && c <= 90i32 {
+                let arr: [u8; 1] = [c.to_u8()]
+                try { std.text.from_utf8_slice(arr)? } catch { std.Malformed { .. } => "Key $c" }
+            } else if c >= 48i32 && c <= 57i32 {
+                let arr: [u8; 1] = [c.to_u8()]
+                try { std.text.from_utf8_slice(arr)? } catch { std.Malformed { .. } => "Key $c" }
+            } else if c == 32i32 { "Space".clone() }
+            else if c == 256i32 { "Escape".clone() }
+            else if c == 257i32 { "Enter".clone() }
+            else if c == 258i32 { "Tab".clone() }
+            else if c == 259i32 { "Backspace".clone() }
+            else if c == 261i32 { "Delete".clone() }
+            else if c == 262i32 { "Right".clone() }
+            else if c == 263i32 { "Left".clone() }
+            else if c == 264i32 { "Down".clone() }
+            else if c == 265i32 { "Up".clone() }
+            else if c >= 290i32 && c <= 301i32 { "F${c - 289i32}" }
+            else if c == 340i32 { "Left Shift".clone() }
+            else if c == 341i32 { "Left Ctrl".clone() }
+            else if c == 342i32 { "Left Alt".clone() }
+            else if c == 344i32 { "Right Shift".clone() }
+            else if c == 345i32 { "Right Ctrl".clone() }
+            else if c == 346i32 { "Right Alt".clone() }
+            else if c == 92i32 { "\\".clone() }
+            else if c == 96i32 { "`".clone() }
+            else if c == 45i32 { "-".clone() }
+            else if c == 61i32 { "=".clone() }
+            else if c == 91i32 { "[".clone() }
+            else if c == 93i32 { "]".clone() }
+            else if c == 59i32 { ";".clone() }
+            else if c == 39i32 { "'".clone() }
+            else if c == 44i32 { ",".clone() }
+            else if c == 46i32 { ".".clone() }
+            else if c == 47i32 { "/".clone() }
+            else { "Key $c" }
+        },
+    }
+}
+
+/// Loads client `Config` from `marrow.Save` (`config/clientsort.bcfg`) and validates it.
+pub fn config_load() -> Config needs { marrow.Save } {
+    let (cfg, _present): (Config, bool) = config_load_with_presence()
+    cfg
+}
+
+/// Loads client `Config` and writes defaults on first run when no keys exist yet.
+pub fn config_load_or_init() -> Config needs { marrow.Save } {
+    let (cfg, present): (Config, bool) = config_load_with_presence()
+    if !present {
+        config_save(cfg)
+    }
+    cfg
+}
+
+/// Persists all client `Config` options to `marrow.Save` (`config/clientsort.bcfg`).
+pub fn config_save(cfg_in: Config) needs { marrow.Save } {
+    let cfg: Config = config_clone(cfg_in)
+    config_validate(mut cfg)
+    marrow.Save.cfg_set("schema", CFG_SCHEMA_VERSION)
+    marrow.Save.cfg_set("interactionInterval", "${cfg.interaction_interval}")
+    marrow.Save.cfg_set("useServerAcceleration", bool_str(cfg.use_server_acceleration))
+    marrow.Save.cfg_set("useClientFallback", bool_str(cfg.use_client_fallback))
+    marrow.Save.cfg_set("optimizeCreativeSorting", bool_str(cfg.optimize_creative_sorting))
+    marrow.Save.cfg_set("autoOpDelayPlayer", "${cfg.auto_op_delay_player}")
+    marrow.Save.cfg_set("autoOpDelayContainer", "${cfg.auto_op_delay_container}")
+    marrow.Save.cfg_set("hotbarScope", hotbar_scope_to_str(cfg.hotbar_scope))
+    marrow.Save.cfg_set("extraSlotScope", extra_scope_to_str(cfg.extra_slot_scope))
+    marrow.Save.cfg_set("bundlesUseRightClick", bool_str(cfg.bundles_use_right_click))
+    marrow.Save.cfg_set("transferReverseOrder", bool_str(cfg.transfer_reverse_order))
+    marrow.Save.cfg_set("alwaysMatchByType", bool_str(cfg.always_match_by_type))
+    marrow.Save.cfg_set("typeMatchTags", join_lines(cfg.type_match_tags.view_of()))
+    marrow.Save.cfg_set("sortOrder", sort_order_to_str(cfg.sort_order))
+    marrow.Save.cfg_set("shiftSortOrder", sort_order_to_str(cfg.shift_sort_order))
+    marrow.Save.cfg_set("ctrlSortOrder", sort_order_to_str(cfg.ctrl_sort_order))
+    marrow.Save.cfg_set("altSortOrder", sort_order_to_str(cfg.alt_sort_order))
+    marrow.Save.cfg_set("useStartOverrides", bool_str(cfg.use_start_overrides))
+    marrow.Save.cfg_set("startOverrideItems", join_lines(cfg.start_override_items.view_of()))
+    marrow.Save.cfg_set("useEndOverrides", bool_str(cfg.use_end_overrides))
+    marrow.Save.cfg_set("endOverrideItems", join_lines(cfg.end_override_items.view_of()))
+    marrow.Save.cfg_set("playSoundSort", bool_str(cfg.play_sound_sort))
+    marrow.Save.cfg_set("playSoundOther", bool_str(cfg.play_sound_other))
+    marrow.Save.cfg_set("interactionSound", cfg.interaction_sound)
+    marrow.Save.cfg_set("soundInterval", "${cfg.sound_interval}")
+    marrow.Save.cfg_set("soundPitchMin", format_f32_2(cfg.sound_pitch_min))
+    marrow.Save.cfg_set("soundPitchMax", format_f32_2(cfg.sound_pitch_max))
+    marrow.Save.cfg_set("soundVolume", format_f32_2(cfg.sound_volume))
+    marrow.Save.cfg_set("allowSoundOverlap", bool_str(cfg.allow_sound_overlap))
+    marrow.Save.cfg_set("showButtons", bool_str(cfg.show_buttons))
+    marrow.Save.cfg_set("showButtonTooltips", bool_str(cfg.show_button_tooltips))
+    marrow.Save.cfg_set("anchorButtonsLeft", bool_str(cfg.anchor_buttons_left))
+    marrow.Save.cfg_set("justifyButtonsTopLeft", bool_str(cfg.justify_buttons_top_left))
+    marrow.Save.cfg_set("buttonsHorizontal", bool_str(cfg.buttons_horizontal))
+    marrow.Save.cfg_set("darkModeButtons", bool_str(cfg.dark_mode_buttons))
+    marrow.Save.cfg_set("firstButtonOp", op_to_str(cfg.first_button_op))
+    marrow.Save.cfg_set("secondButtonOp", op_to_str(cfg.second_button_op))
+    marrow.Save.cfg_set("thirdButtonOp", op_to_str(cfg.third_button_op))
+    marrow.Save.cfg_set("fourthButtonOp", op_to_str(cfg.fourth_button_op))
+    marrow.Save.cfg_set("layoutOffsetX", "${cfg.layout_offset.x}")
+    marrow.Save.cfg_set("layoutOffsetY", "${cfg.layout_offset.y}")
+    marrow.Save.cfg_set("classPolicies", encode_class_policies(cfg.class_policies.view_of()))
+    marrow.Save.cfg_set("screenClassBlacklist", join_lines(cfg.screen_class_blacklist.view_of()))
+    marrow.Save.cfg_set("key.edit", keybind_to_cfg_str(cfg.keybinds.edit))
+    marrow.Save.cfg_set("key.cancelAuto", keybind_to_cfg_str(cfg.keybinds.cancel_auto))
+    marrow.Save.cfg_set("key.sort", keybind_to_cfg_str(cfg.keybinds.sort))
+    marrow.Save.cfg_set("key.stackFill", keybind_to_cfg_str(cfg.keybinds.stack_fill))
+    marrow.Save.cfg_set("key.matchTransfer", keybind_to_cfg_str(cfg.keybinds.match_transfer))
+    marrow.Save.cfg_set("key.transfer", keybind_to_cfg_str(cfg.keybinds.transfer))
+}
+
+/// Loads `ServerConfig` from `marrow.Save` (`server.*` keys in `config/clientsort.bcfg`).
+pub fn server_config_load() -> ServerConfig needs { marrow.Save } {
+    let (scfg, _present): (ServerConfig, bool) = server_config_load_with_presence()
+    scfg
+}
+
+/// Loads `ServerConfig` and writes defaults when absent.
+pub fn server_config_load_or_init() -> ServerConfig needs { marrow.Save } {
+    let (scfg, present): (ServerConfig, bool) = server_config_load_with_presence()
+    if !present {
+        server_config_save(scfg)
+    }
+    scfg
+}
+
+/// Persists `ServerConfig` under `server.*` keys in `config/clientsort.bcfg`.
+pub fn server_config_save(scfg_in: ServerConfig) needs { marrow.Save } {
+    let cps: Vec<ServerClassPolicy> = Vec.with_capacity<ServerClassPolicy>(scfg_in.class_policies.len())
+    let i: u64 = 0u64
+    while i < scfg_in.class_policies.len() {
+        cps.push(server_policy_clone(scfg_in.class_policies[i]))
+        i += 1u64
+    }
+    let scfg: ServerConfig = ServerConfig {
+        validation_active_server: scfg_in.validation_active_server
+        validate_item_type: scfg_in.validate_item_type
+        validate_stack_size: scfg_in.validate_stack_size
+        validate_stack_size_threshold: scfg_in.validate_stack_size_threshold
+        always_log_unexpected_results: scfg_in.always_log_unexpected_results
+        class_policies: move cps
+    }
+    server_config_validate(mut scfg)
+    marrow.Save.cfg_set("server.validationActiveServer", bool_str(scfg.validation_active_server))
+    marrow.Save.cfg_set("server.validateItemType", bool_str(scfg.validate_item_type))
+    marrow.Save.cfg_set("server.validateStackSize", bool_str(scfg.validate_stack_size))
+    marrow.Save.cfg_set("server.validateStackSizeThreshold", "${scfg.validate_stack_size_threshold}")
+    marrow.Save.cfg_set("server.alwaysLogUnexpectedResults", bool_str(scfg.always_log_unexpected_results))
+    marrow.Save.cfg_set("server.classPolicies", encode_server_policies(scfg.class_policies.view_of()))
+}
+
+/// Formats a finite `f32` to 2 decimal places (for config persistence and slider labels).
+pub fn format_f32_2(v: f32) -> str {
+    if !std.f32.is_finite(v) {
+        return "0.00".clone()
+    }
+    let neg: bool = v < 0.0f32
+    let av: f32 = if neg { 0.0f32 - v } else { v }
+    let scaled: i64 = std.f32.round(av * 100.0f32).to_i64()
+    let whole: i64 = scaled / 100i64
+    let frac: i64 = scaled % 100i64
+    let sign: str = if neg && scaled > 0i64 { "-" } else { "" }
+    if frac < 10i64 {
+        "$sign$whole.0$frac"
+    } else {
+        "$sign$whole.$frac"
+    }
+}
+
+/// Parses a signed `i32` from `s`, returning `fallback` on malformed or overflowing input.
+pub fn parse_i32_or(s: str, fallback: i32) -> i32 {
+    let t: str = s.trim()
+    let b: [u8] = t
+    if b.len() == 0u64 {
+        return fallback
+    }
+    let p: u64 = 0u64
+    let neg: bool = false
+    if b[0u64] == '-' {
+        neg = true
+        p = 1u64
+    } else if b[0u64] == '+' {
+        p = 1u64
+    }
+    if p >= b.len() || b.len() - p > 10u64 {
+        return fallback
+    }
+    let acc: i64 = 0i64
+    while p < b.len() {
+        let c: u8 = b[p]
+        if c < '0' || c > '9' {
+            return fallback
+        }
+        acc = acc * 10i64 + (c - '0').to_i64()
+        p += 1u64
+    }
+    let signed: i64 = if neg { 0i64 - acc } else { acc }
+    if signed < -2147483648i64 || signed > 2147483647i64 {
+        fallback
+    } else {
+        signed.to_i32()
+    }
+}
+
+/// Parses a strict signed `i32` returning `.None` on any invalid syntax or overflow.
+pub fn parse_i32_strict(s: str) -> Option<i32> {
+    let t: str = s.trim()
+    let b: [u8] = t
+    if b.len() == 0u64 {
+        return .None
+    }
+    let p: u64 = 0u64
+    let neg: bool = false
+    if b[0u64] == '-' {
+        neg = true
+        p = 1u64
+    }
+    if p >= b.len() || b.len() - p > 10u64 {
+        return .None
+    }
+    let acc: i64 = 0i64
+    while p < b.len() {
+        let c: u8 = b[p]
+        if c < '0' || c > '9' {
+            return .None
+        }
+        acc = acc * 10i64 + (c - '0').to_i64()
+        p += 1u64
+    }
+    let signed: i64 = if neg { 0i64 - acc } else { acc }
+    if signed < -2147483648i64 || signed > 2147483647i64 {
+        .None
+    } else {
+        .Some(signed.to_i32())
+    }
+}
+
+/// Parses a finite `f32` from `s`, returning `fallback` on malformed or non-finite input.
+pub fn parse_f32_or(s: str, fallback: f32) -> f32 {
+    let t: str = s.trim()
+    if t.is_empty() {
+        return fallback
+    }
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(t)?) } catch { std.Malformed { .. } => .None }
+    let .Some(d) = parsed else { return fallback }
+    let f: f32 = d.to_f32()
+    if std.f32.is_finite(f) { f } else { fallback }
+}
+
+/// Parses a boolean config string (`true`/`1`/`yes`/`on` vs `false`/`0`/`no`/`off`).
+pub fn parse_bool_or(s: str, fallback: bool) -> bool {
+    let t: str = s.trim()
+    if ascii_eq_ci(t, "true") || t == "1" || ascii_eq_ci(t, "yes") || ascii_eq_ci(t, "on") {
+        true
+    } else if ascii_eq_ci(t, "false") || t == "0" || ascii_eq_ci(t, "no") || ascii_eq_ci(t, "off") {
+        false
+    } else {
+        fallback
+    }
+}
+
+/// Creates an empty `RawIdCache`.
+pub fn raw_id_cache_new() -> RawIdCache {
+    RawIdCache { entries: Vec.new<RawIdEntry>(), loaded: false }
+}
+
+/// Populates `cache` from a newline-delimited `minecraft:item` registry snapshot in exact raw-ID order.
+pub fn raw_id_cache_load_bytes(mut cache: RawIdCache, raw: [u8]) {
+    cache.entries.clear()
+    let n: u64 = raw.len()
+    let start: u64 = 0u64
+    let idx: i32 = 0i32
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || raw[i] == '\n' {
+            let end: u64 = if i > start && raw[i - 1u64] == '\r' { i - 1u64 } else { i }
+            if end > start {
+                let h: u64 = std.hash.xxh64(raw[start..end], 0u64)
+                cache.entries.push(RawIdEntry { item_hash: h, raw_id: idx })
+                idx += 1i32
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    // Sort by item_hash using shell sort (zero extra heap allocs, fast on ~1500 items).
+    let len: u64 = cache.entries.len()
+    let gap: u64 = len / 2u64
+    while gap > 0u64 {
+        let a: u64 = gap
+        while a < len {
+            let tmp: RawIdEntry = cache.entries[a]
+            let b: u64 = a
+            while b >= gap && cache.entries[b - gap].item_hash > tmp.item_hash {
+                cache.entries[b] = cache.entries[b - gap]
+                b -= gap
+            }
+            cache.entries[b] = tmp
+            a += 1u64
+        }
+        gap = gap / 2u64
+    }
+    cache.loaded = len > 0u64
+}
+
+/// Queries `marrow.Data.registry_ids("minecraft:item")` and populates `cache`.
+pub fn raw_id_cache_refresh(mut cache: RawIdCache) -> bool needs { marrow.Data } {
+    let reg_hash: u64 = std.hash.xxh64("minecraft:item", 0u64)
+    let empty: [u8; 0] = []
+    let total: i64 = marrow.Data.registry_ids(reg_hash, mut empty)
+    if total <= 0i64 || total > 4_194_304i64 {
+        return false
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    let got: i64 = marrow.Data.registry_ids(reg_hash, mut buf.view_of_mut())
+    if got != total {
+        return false
+    }
+    raw_id_cache_load_bytes(mut cache, buf.view_of())
+    cache.loaded
+}
+
+/// Looks up the raw integer ID of `item_hash`, returning `ORDER_ABSENT` if missing.
+@budget(max_heap_allocs: 0)
+pub fn raw_id_lookup(cache: RawIdCache, item_hash: u64) -> i32 {
+    if item_hash == 0u64 {
+        return ORDER_ABSENT
+    }
+    let xs: [RawIdEntry] = cache.entries.view_of()
+    let lo: u64 = 0u64
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let h: u64 = xs[mid].item_hash
+        if h == item_hash {
+            return xs[mid].raw_id
+        } else if h < item_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    ORDER_ABSENT
+}
+
+/// Creates an empty `OverrideCache`.
+pub fn override_cache_new() -> OverrideCache {
+    OverrideCache {
+        start_hashes: Vec.new<u64>()
+        end_hashes: Vec.new<u64>()
+        tag_hashes: Vec.new<u64>()
+        sound_hash: std.hash.xxh64(INTERACTION_SOUND_DEFAULT, 0u64)
+    }
+}
+
+/// Rebuilds `cache` from `cfg`.
+pub fn override_cache_rebuild(mut cache: OverrideCache, cfg: Config) {
+    cache.start_hashes.clear()
+    let i: u64 = 0u64
+    while i < cfg.start_override_items.len() {
+        let raw: str = cfg.start_override_items[i].trim()
+        if is_valid_identifier(raw) {
+            let norm: str = normalize_identifier(raw)
+            cache.start_hashes.push(std.hash.xxh64(norm, 0u64))
+        }
+        i += 1u64
+    }
+    cache.end_hashes.clear()
+    i = 0u64
+    while i < cfg.end_override_items.len() {
+        let raw: str = cfg.end_override_items[i].trim()
+        if is_valid_identifier(raw) {
+            let norm: str = normalize_identifier(raw)
+            cache.end_hashes.push(std.hash.xxh64(norm, 0u64))
+        }
+        i += 1u64
+    }
+    cache.tag_hashes.clear()
+    i = 0u64
+    while i < cfg.type_match_tags.len() {
+        let raw: str = cfg.type_match_tags[i].trim()
+        if !raw.is_empty() {
+            let stripped: str = if raw.starts_with("#") { raw[1u64..raw.len()].clone() } else { raw }
+            if is_valid_identifier(stripped) {
+                if stripped.contains(":") {
+                    cache.tag_hashes.push(std.hash.xxh64(stripped, 0u64))
+                } else {
+                    // Upstream compares `tag.location().getPath()`; probe `minecraft:` and `c:`.
+                    let mc_id: str = "minecraft:$stripped"
+                    let c_id: str = "c:$stripped"
+                    cache.tag_hashes.push(std.hash.xxh64(mc_id, 0u64))
+                    cache.tag_hashes.push(std.hash.xxh64(c_id, 0u64))
+                }
+            }
+        }
+        i += 1u64
+    }
+    let snd: str = cfg.interaction_sound.trim()
+    cache.sound_hash = if is_valid_identifier(snd) {
+        std.hash.xxh64(normalize_identifier(snd), 0u64)
+    } else {
+        0u64
+    }
+}
+
+/// Returns the first index of `item_hash` in `hashes`, or `ORDER_ABSENT` if absent.
+@budget(max_heap_allocs: 0)
+pub fn override_rank(hashes: [u64], item_hash: u64) -> i32 {
+    if item_hash == 0u64 {
+        return ORDER_ABSENT
+    }
+    let i: u64 = 0u64
+    while i < hashes.len() {
+        if hashes[i] == item_hash {
+            return i.to_i32()
+        }
+        i += 1u64
+    }
+    ORDER_ABSENT
+}
+
+/// Returns `true` when `item_hash` belongs to any configured `typeMatchTags` tag via `marrow.Data.tag_has`.
+pub fn item_in_type_match_tags(cache: OverrideCache, item_hash: u64) -> bool needs { marrow.Data } {
+    if item_hash == 0u64 {
+        return false
+    }
+    let key: resource.ResourceKey = resource.key_from_bits(item_hash)
+    let i: u64 = 0u64
+    while i < cache.tag_hashes.len() {
+        if marrow.Data.tag_has(cache.tag_hashes[i], key) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Removes element `idx` from a `Vec<str>` if in range.
+pub fn remove_str_at(mut xs: Vec<str>, idx: u64) -> bool {
+    let n: u64 = xs.len()
+    if idx >= n {
+        return false
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(n - 1u64)
+    let i: u64 = 0u64
+    while i < n {
+        if i != idx {
+            out.push(xs[i].clone())
+        }
+        i += 1u64
+    }
+    xs = move out
+    true
+}
+
+priv fn config_load_with_presence() -> (Config, bool) needs { marrow.Save } {
+    let d: Config = config_default()
+    let schema_s: str = marrow.Save.cfg_get("schema", CFG_ABSENT)
+    let ii_s: str = marrow.Save.cfg_get("interactionInterval", CFG_ABSENT)
+    let usa_s: str = marrow.Save.cfg_get("useServerAcceleration", CFG_ABSENT)
+    let ucf_s: str = marrow.Save.cfg_get("useClientFallback", CFG_ABSENT)
+    let ocs_s: str = marrow.Save.cfg_get("optimizeCreativeSorting", CFG_ABSENT)
+    let adp_s: str = marrow.Save.cfg_get("autoOpDelayPlayer", CFG_ABSENT)
+    let adc_s: str = marrow.Save.cfg_get("autoOpDelayContainer", CFG_ABSENT)
+    let hs_s: str = marrow.Save.cfg_get("hotbarScope", CFG_ABSENT)
+    let es_s: str = marrow.Save.cfg_get("extraSlotScope", CFG_ABSENT)
+    let br_s: str = marrow.Save.cfg_get("bundlesUseRightClick", CFG_ABSENT)
+    let tr_s: str = marrow.Save.cfg_get("transferReverseOrder", CFG_ABSENT)
+    let amt_s: str = marrow.Save.cfg_get("alwaysMatchByType", CFG_ABSENT)
+    let tmt_s: str = marrow.Save.cfg_get("typeMatchTags", CFG_ABSENT)
+    let so_s: str = marrow.Save.cfg_get("sortOrder", CFG_ABSENT)
+    let sso_s: str = marrow.Save.cfg_get("shiftSortOrder", CFG_ABSENT)
+    let cso_s: str = marrow.Save.cfg_get("ctrlSortOrder", CFG_ABSENT)
+    let aso_s: str = marrow.Save.cfg_get("altSortOrder", CFG_ABSENT)
+    let uso_s: str = marrow.Save.cfg_get("useStartOverrides", CFG_ABSENT)
+    let soi_s: str = marrow.Save.cfg_get("startOverrideItems", CFG_ABSENT)
+    let ueo_s: str = marrow.Save.cfg_get("useEndOverrides", CFG_ABSENT)
+    let eoi_s: str = marrow.Save.cfg_get("endOverrideItems", CFG_ABSENT)
+    let pss_s: str = marrow.Save.cfg_get("playSoundSort", CFG_ABSENT)
+    let pso_s: str = marrow.Save.cfg_get("playSoundOther", CFG_ABSENT)
+    let is_s: str = marrow.Save.cfg_get("interactionSound", CFG_ABSENT)
+    let si_s: str = marrow.Save.cfg_get("soundInterval", CFG_ABSENT)
+    let spmin_s: str = marrow.Save.cfg_get("soundPitchMin", CFG_ABSENT)
+    let spmax_s: str = marrow.Save.cfg_get("soundPitchMax", CFG_ABSENT)
+    let sv_s: str = marrow.Save.cfg_get("soundVolume", CFG_ABSENT)
+    let asov_s: str = marrow.Save.cfg_get("allowSoundOverlap", CFG_ABSENT)
+    let sb_s: str = marrow.Save.cfg_get("showButtons", CFG_ABSENT)
+    let sbt_s: str = marrow.Save.cfg_get("showButtonTooltips", CFG_ABSENT)
+    let abl_s: str = marrow.Save.cfg_get("anchorButtonsLeft", CFG_ABSENT)
+    let jbt_s: str = marrow.Save.cfg_get("justifyButtonsTopLeft", CFG_ABSENT)
+    let bh_s: str = marrow.Save.cfg_get("buttonsHorizontal", CFG_ABSENT)
+    let dm_s: str = marrow.Save.cfg_get("darkModeButtons", CFG_ABSENT)
+    let op1_s: str = marrow.Save.cfg_get("firstButtonOp", CFG_ABSENT)
+    let op2_s: str = marrow.Save.cfg_get("secondButtonOp", CFG_ABSENT)
+    let op3_s: str = marrow.Save.cfg_get("thirdButtonOp", CFG_ABSENT)
+    let op4_s: str = marrow.Save.cfg_get("fourthButtonOp", CFG_ABSENT)
+    let lox_s: str = marrow.Save.cfg_get("layoutOffsetX", CFG_ABSENT)
+    let loy_s: str = marrow.Save.cfg_get("layoutOffsetY", CFG_ABSENT)
+    let cp_s: str = marrow.Save.cfg_get("classPolicies", CFG_ABSENT)
+    let bl_s: str = marrow.Save.cfg_get("screenClassBlacklist", CFG_ABSENT)
+    let ke_s: str = marrow.Save.cfg_get("key.edit", CFG_ABSENT)
+    let kc_s: str = marrow.Save.cfg_get("key.cancelAuto", CFG_ABSENT)
+    let ks_s: str = marrow.Save.cfg_get("key.sort", CFG_ABSENT)
+    let kf_s: str = marrow.Save.cfg_get("key.stackFill", CFG_ABSENT)
+    let km_s: str = marrow.Save.cfg_get("key.matchTransfer", CFG_ABSENT)
+    let kt_s: str = marrow.Save.cfg_get("key.transfer", CFG_ABSENT)
+
+    let present: bool = schema_s != CFG_ABSENT
+        || ii_s != CFG_ABSENT
+        || so_s != CFG_ABSENT
+        || sb_s != CFG_ABSENT
+        || cp_s != CFG_ABSENT
+
+    let cfg: Config = Config {
+        interaction_interval: if ii_s == CFG_ABSENT { d.interaction_interval } else { parse_i32_or(ii_s, d.interaction_interval) }
+        use_server_acceleration: if usa_s == CFG_ABSENT { d.use_server_acceleration } else { parse_bool_or(usa_s, d.use_server_acceleration) }
+        use_client_fallback: if ucf_s == CFG_ABSENT { d.use_client_fallback } else { parse_bool_or(ucf_s, d.use_client_fallback) }
+        optimize_creative_sorting: if ocs_s == CFG_ABSENT { d.optimize_creative_sorting } else { parse_bool_or(ocs_s, d.optimize_creative_sorting) }
+        auto_op_delay_player: if adp_s == CFG_ABSENT { d.auto_op_delay_player } else { parse_i32_or(adp_s, d.auto_op_delay_player) }
+        auto_op_delay_container: if adc_s == CFG_ABSENT { d.auto_op_delay_container } else { parse_i32_or(adc_s, d.auto_op_delay_container) }
+        hotbar_scope: if hs_s == CFG_ABSENT { d.hotbar_scope } else { hotbar_scope_from_str(hs_s.trim()) ?? d.hotbar_scope }
+        extra_slot_scope: if es_s == CFG_ABSENT { d.extra_slot_scope } else { extra_scope_from_str(es_s.trim()) ?? d.extra_slot_scope }
+        bundles_use_right_click: if br_s == CFG_ABSENT { d.bundles_use_right_click } else { parse_bool_or(br_s, d.bundles_use_right_click) }
+        transfer_reverse_order: if tr_s == CFG_ABSENT { d.transfer_reverse_order } else { parse_bool_or(tr_s, d.transfer_reverse_order) }
+        always_match_by_type: if amt_s == CFG_ABSENT { d.always_match_by_type } else { parse_bool_or(amt_s, d.always_match_by_type) }
+        type_match_tags: if tmt_s == CFG_ABSENT { d.type_match_tags } else { split_lines(tmt_s) }
+        sort_order: if so_s == CFG_ABSENT { d.sort_order } else { sort_order_from_str(so_s.trim()) ?? d.sort_order }
+        shift_sort_order: if sso_s == CFG_ABSENT { d.shift_sort_order } else { sort_order_from_str(sso_s.trim()) ?? d.shift_sort_order }
+        ctrl_sort_order: if cso_s == CFG_ABSENT { d.ctrl_sort_order } else { sort_order_from_str(cso_s.trim()) ?? d.ctrl_sort_order }
+        alt_sort_order: if aso_s == CFG_ABSENT { d.alt_sort_order } else { sort_order_from_str(aso_s.trim()) ?? d.alt_sort_order }
+        use_start_overrides: if uso_s == CFG_ABSENT { d.use_start_overrides } else { parse_bool_or(uso_s, d.use_start_overrides) }
+        start_override_items: if soi_s == CFG_ABSENT { d.start_override_items } else { split_lines(soi_s) }
+        use_end_overrides: if ueo_s == CFG_ABSENT { d.use_end_overrides } else { parse_bool_or(ueo_s, d.use_end_overrides) }
+        end_override_items: if eoi_s == CFG_ABSENT { d.end_override_items } else { split_lines(eoi_s) }
+        play_sound_sort: if pss_s == CFG_ABSENT { d.play_sound_sort } else { parse_bool_or(pss_s, d.play_sound_sort) }
+        play_sound_other: if pso_s == CFG_ABSENT { d.play_sound_other } else { parse_bool_or(pso_s, d.play_sound_other) }
+        interaction_sound: if is_s == CFG_ABSENT { d.interaction_sound } else { is_s }
+        sound_interval: if si_s == CFG_ABSENT { d.sound_interval } else { parse_i32_or(si_s, d.sound_interval) }
+        sound_pitch_min: if spmin_s == CFG_ABSENT { d.sound_pitch_min } else { parse_f32_or(spmin_s, d.sound_pitch_min) }
+        sound_pitch_max: if spmax_s == CFG_ABSENT { d.sound_pitch_max } else { parse_f32_or(spmax_s, d.sound_pitch_max) }
+        sound_volume: if sv_s == CFG_ABSENT { d.sound_volume } else { parse_f32_or(sv_s, d.sound_volume) }
+        allow_sound_overlap: if asov_s == CFG_ABSENT { d.allow_sound_overlap } else { parse_bool_or(asov_s, d.allow_sound_overlap) }
+        show_buttons: if sb_s == CFG_ABSENT { d.show_buttons } else { parse_bool_or(sb_s, d.show_buttons) }
+        show_button_tooltips: if sbt_s == CFG_ABSENT { d.show_button_tooltips } else { parse_bool_or(sbt_s, d.show_button_tooltips) }
+        anchor_buttons_left: if abl_s == CFG_ABSENT { d.anchor_buttons_left } else { parse_bool_or(abl_s, d.anchor_buttons_left) }
+        justify_buttons_top_left: if jbt_s == CFG_ABSENT { d.justify_buttons_top_left } else { parse_bool_or(jbt_s, d.justify_buttons_top_left) }
+        buttons_horizontal: if bh_s == CFG_ABSENT { d.buttons_horizontal } else { parse_bool_or(bh_s, d.buttons_horizontal) }
+        dark_mode_buttons: if dm_s == CFG_ABSENT { d.dark_mode_buttons } else { parse_bool_or(dm_s, d.dark_mode_buttons) }
+        first_button_op: if op1_s == CFG_ABSENT { d.first_button_op } else { op_from_str(op1_s.trim()) ?? d.first_button_op }
+        second_button_op: if op2_s == CFG_ABSENT { d.second_button_op } else { op_from_str(op2_s.trim()) ?? d.second_button_op }
+        third_button_op: if op3_s == CFG_ABSENT { d.third_button_op } else { op_from_str(op3_s.trim()) ?? d.third_button_op }
+        fourth_button_op: if op4_s == CFG_ABSENT { d.fourth_button_op } else { op_from_str(op4_s.trim()) ?? d.fourth_button_op }
+        layout_offset: vec2i(
+            if lox_s == CFG_ABSENT { d.layout_offset.x } else { parse_i32_or(lox_s, d.layout_offset.x) },
+            if loy_s == CFG_ABSENT { d.layout_offset.y } else { parse_i32_or(loy_s, d.layout_offset.y) },
+        )
+        class_policies: if cp_s == CFG_ABSENT { d.class_policies } else { decode_class_policies(cp_s) }
+        screen_class_blacklist: if bl_s == CFG_ABSENT { d.screen_class_blacklist } else { split_lines(bl_s) }
+        keybinds: KeybindSet {
+            edit: if ke_s == CFG_ABSENT { d.keybinds.edit } else { keybind_from_cfg_str(ke_s, d.keybinds.edit) }
+            cancel_auto: if kc_s == CFG_ABSENT { d.keybinds.cancel_auto } else { keybind_from_cfg_str(kc_s, d.keybinds.cancel_auto) }
+            sort: if ks_s == CFG_ABSENT { d.keybinds.sort } else { keybind_from_cfg_str(ks_s, d.keybinds.sort) }
+            stack_fill: if kf_s == CFG_ABSENT { d.keybinds.stack_fill } else { keybind_from_cfg_str(kf_s, d.keybinds.stack_fill) }
+            match_transfer: if km_s == CFG_ABSENT { d.keybinds.match_transfer } else { keybind_from_cfg_str(km_s, d.keybinds.match_transfer) }
+            transfer: if kt_s == CFG_ABSENT { d.keybinds.transfer } else { keybind_from_cfg_str(kt_s, d.keybinds.transfer) }
+        }
+    }
+    config_validate(mut cfg)
+    (move cfg, present)
+}
+
+priv fn server_config_load_with_presence() -> (ServerConfig, bool) needs { marrow.Save } {
+    let d: ServerConfig = server_config_default()
+    let vas: str = marrow.Save.cfg_get("server.validationActiveServer", CFG_ABSENT)
+    let vit: str = marrow.Save.cfg_get("server.validateItemType", CFG_ABSENT)
+    let vss: str = marrow.Save.cfg_get("server.validateStackSize", CFG_ABSENT)
+    let vst: str = marrow.Save.cfg_get("server.validateStackSizeThreshold", CFG_ABSENT)
+    let alu: str = marrow.Save.cfg_get("server.alwaysLogUnexpectedResults", CFG_ABSENT)
+    let cps: str = marrow.Save.cfg_get("server.classPolicies", CFG_ABSENT)
+    let present: bool = vas != CFG_ABSENT || cps != CFG_ABSENT || vst != CFG_ABSENT
+    let scfg: ServerConfig = ServerConfig {
+        validation_active_server: if vas == CFG_ABSENT { d.validation_active_server } else { parse_bool_or(vas, d.validation_active_server) }
+        validate_item_type: if vit == CFG_ABSENT { d.validate_item_type } else { parse_bool_or(vit, d.validate_item_type) }
+        validate_stack_size: if vss == CFG_ABSENT { d.validate_stack_size } else { parse_bool_or(vss, d.validate_stack_size) }
+        validate_stack_size_threshold: if vst == CFG_ABSENT { d.validate_stack_size_threshold } else { parse_i32_or(vst, d.validate_stack_size_threshold) }
+        always_log_unexpected_results: if alu == CFG_ABSENT { d.always_log_unexpected_results } else { parse_bool_or(alu, d.always_log_unexpected_results) }
+        class_policies: if cps == CFG_ABSENT { d.class_policies } else { decode_server_policies(cps) }
+    }
+    server_config_validate(mut scfg)
+    (move scfg, present)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bool_str(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+priv fn clone_str_vec(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(xs.len())
+    let i: u64 = 0u64
+    while i < xs.len() {
+        out.push(xs[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn str_vec_eq(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn sanitize_str_list(xs: [str], require_ident: bool, sort_out: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(xs.len())
+    let i: u64 = 0u64
+    while i < xs.len() && out.len() < MAX_CONFIG_LIST_ITEMS {
+        let t: str = xs[i].trim()
+        if !t.is_empty() && t.len() <= 256u64 && !has_ctrl_byte(t) {
+            if !require_ident || is_valid_identifier(t) {
+                out.push(move t)
+            }
+        }
+        i += 1u64
+    }
+    if sort_out {
+        let n: u64 = out.len()
+        let a: u64 = 1u64
+        while a < n {
+            let b: u64 = a
+            while b > 0u64 && str_cmp(out[b - 1u64], out[b]) > 0i32 {
+                let tmp: str = out[b - 1u64].clone()
+                out[b - 1u64] = out[b].clone()
+                out[b] = move tmp
+                b -= 1u64
+            }
+            a += 1u64
+        }
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn has_ctrl_byte(s: str) -> bool {
+    let b: [u8] = s
+    let i: u64 = 0u64
+    while i < b.len() {
+        if b[i] < 0x20u8 || b[i] == 0x7Fu8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_keybind(kb: KeyBind) -> KeyBind {
+    match kb.kind {
+        .Unbound => keybind_unbound(),
+        .Keyboard => if kb.code > 0i32 && kb.code <= 512i32 { kb } else { keybind_unbound() },
+        .Mouse => if kb.code >= 0i32 && kb.code <= 7i32 { kb } else { keybind_unbound() },
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_keybind_set(ks: KeybindSet) -> KeybindSet {
+    KeybindSet {
+        edit: sanitize_keybind(ks.edit)
+        cancel_auto: sanitize_keybind(ks.cancel_auto)
+        sort: sanitize_keybind(ks.sort)
+        stack_fill: sanitize_keybind(ks.stack_fill)
+        match_transfer: sanitize_keybind(ks.match_transfer)
+        transfer: sanitize_keybind(ks.transfer)
+    }
+}
+
+priv fn join_lines(xs: [str]) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if i > 0u64 {
+            b.push_byte('\n')
+        }
+        b.push_str(xs[i])
+        i += 1u64
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn split_lines(raw: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let lines: Vec<str> = raw.lines()
+    let i: u64 = 0u64
+    while i < lines.len() && out.len() < MAX_CONFIG_LIST_ITEMS {
+        let t: str = lines[i].trim()
+        if !t.is_empty() {
+            out.push(move t)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn encode_class_policies(ps: [ClassPolicy]) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < ps.len() {
+        if i > 0u64 {
+            b.push_byte('\n')
+        }
+        let line: str = class_policy_to_data_string(ps[i])
+        b.push_str(line)
+        i += 1u64
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn decode_class_policies(raw: str) -> Vec<ClassPolicy> {
+    let out: Vec<ClassPolicy> = Vec.new<ClassPolicy>()
+    let lines: Vec<str> = raw.lines()
+    let i: u64 = 0u64
+    while i < lines.len() && out.len() < MAX_POLICIES {
+        let t: str = lines[i].trim()
+        if !t.is_empty() {
+            if class_policy_from_data_string(t) is .Some(cp) {
+                upsert_class_policy(mut out, move cp)
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn encode_server_policies(ps: [ServerClassPolicy]) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < ps.len() {
+        if i > 0u64 {
+            b.push_byte('\n')
+        }
+        let line: str = server_policy_to_data_string(ps[i])
+        b.push_str(line)
+        i += 1u64
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+priv fn decode_server_policies(raw: str) -> Vec<ServerClassPolicy> {
+    let out: Vec<ServerClassPolicy> = Vec.new<ServerClassPolicy>()
+    let lines: Vec<str> = raw.lines()
+    let i: u64 = 0u64
+    while i < lines.len() && out.len() < MAX_POLICIES {
+        let t: str = lines[i].trim()
+        if !t.is_empty() {
+            if server_policy_from_data_string(t) is .Some(sp) {
+                out.push(move sp)
+            }
+        }
+        i += 1u64
+    }
+    sort_server_policies(mut out)
+    out
+}

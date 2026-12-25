@@ -1,0 +1,498 @@
+namespace clientsort
+
+// Unit and `marrow.SimHost` tests for `policy.blood`, `config.blood`,
+// `buttons.blood`, `config_screen.blood`, and `lib.blood`.
+
+priv fn cu_assert_sharp_surfaces(st: marrow.SimState) {
+    let i: u64 = 0u64
+    while i < st.surfaces.len() {
+        let (_, r, style): (marrow.UiLayer, marrow.Rect, marrow.SurfaceStyle) = st.surfaces[i]
+        assert style.radius_px == 0u8
+        assert std.f32.is_finite(r.x) && std.f32.is_finite(r.y)
+        assert std.f32.is_finite(r.w) && std.f32.is_finite(r.h)
+        assert r.x == std.f32.round(r.x) && r.y == std.f32.round(r.y)
+        assert r.w == std.f32.round(r.w) && r.h == std.f32.round(r.h)
+        i += 1u64
+    }
+}
+
+priv fn cu_set_viewport(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, w: i32, h: i32) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.viewport_w = w
+        st.viewport_h = h
+        st.current_clip = marrow.rect(0.0f32, 0.0f32, w.to_f32(), h.to_f32())
+    })
+}
+
+priv fn cu_has_node(st: marrow.SimState, id: str) -> bool {
+    let i: u64 = 0u64
+    while i < st.tree.len() {
+        if st.tree[i].id == id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn cu_make_chest_slots(left: i32, top: i32) -> Vec<SlotSnapshot> {
+    let out: Vec<SlotSnapshot> = Vec.with_capacity<SlotSnapshot>(63u64)
+    // 27 chest slots (3x9)
+    let i: u64 = 0u64
+    while i < 27u64 {
+        let s: SlotSnapshot = slot_snapshot_empty()
+        s.menu_index = i.to_u16()
+        s.target_menu_index = i.to_u16()
+        s.container_slot = i.to_u16()
+        s.container_group = 2u16
+        s.x = (left + 8i32 + (i % 9u64).to_i32() * 18i32).to_i16()
+        s.y = (top + 18i32 + (i / 9u64).to_i32() * 18i32).to_i16()
+        s.flags = SLOT_F_ACTIVE | SLOT_F_MAY_PICKUP | SLOT_F_MAY_PLACE_GENERIC
+        out.push(s)
+        i += 1u64
+    }
+    // 27 player main slots (container_slot 9..36)
+    i = 0u64
+    while i < 27u64 {
+        let s: SlotSnapshot = slot_snapshot_empty()
+        let mi: u16 = (27u64 + i).to_u16()
+        s.menu_index = mi
+        s.target_menu_index = mi
+        s.container_slot = (9u64 + i).to_u16()
+        s.container_group = 1u16
+        s.section = SECTION_INVENTORY
+        s.x = (left + 8i32 + (i % 9u64).to_i32() * 18i32).to_i16()
+        s.y = (top + 84i32 + (i / 9u64).to_i32() * 18i32).to_i16()
+        s.flags = SLOT_F_ACTIVE | SLOT_F_MAY_PICKUP | SLOT_F_MAY_PLACE_GENERIC | SLOT_F_PLAYER_INV
+        out.push(s)
+        i += 1u64
+    }
+    // 9 hotbar slots (container_slot 0..9)
+    i = 0u64
+    while i < 9u64 {
+        let s: SlotSnapshot = slot_snapshot_empty()
+        let mi: u16 = (54u64 + i).to_u16()
+        s.menu_index = mi
+        s.target_menu_index = mi
+        s.container_slot = i.to_u16()
+        s.container_group = 1u16
+        s.section = SECTION_HOTBAR
+        s.x = (left + 8i32 + i.to_i32() * 18i32).to_i16()
+        s.y = (top + 142i32).to_i16()
+        s.flags = SLOT_F_ACTIVE | SLOT_F_MAY_PICKUP | SLOT_F_MAY_PLACE_GENERIC | SLOT_F_PLAYER_INV
+        out.push(s)
+        i += 1u64
+    }
+    out
+}
+
+test "policy_codecs_legacy_upgrades_and_resolution" {
+    let defs: Vec<ClassPolicy> = default_class_policies()
+    assert defs.len() == 11u64
+    let i: u64 = 0u64
+    while i < defs.len() {
+        let ds: str = class_policy_to_data_string(defs[i])
+        let .Some(back) = class_policy_from_data_string(ds) else { assert false; return }
+        assert class_policy_eq(defs[i], back)
+        i += 1u64
+    }
+
+    // Title containing commas and parens + custom negative offset + autoOp + unsorted ignored slots.
+    let raw: str = "net.minecraft.class_1707/My, Chest (1),(-12,34)/1,2,0,1,2,3/1,(9,2,9,0)"
+    let .Some(cp) = class_policy_from_data_string(raw) else { assert false; return }
+    assert cp.class_name == CLS_CHEST_MENU
+    assert cp.inv_title == .Some("My, Chest (1)".clone())
+    assert cp.button_offset == .Some(vec2i(-12i32, 34i32))
+    assert cp.offset_from_slot
+    assert cp.sort_policy == .KeybindButton && cp.stack_fill_policy == .None
+    assert cp.match_transfer_policy == .Keybind && cp.transfer_policy == .KeybindButton
+    assert cp.auto_op == .Some(.MatchTransfer) && cp.auto_op_other
+    assert cp.ignored_slots.len() == 3u64 && cp.ignored_slots[0u64] == 0i32 && cp.ignored_slots[1u64] == 2i32 && cp.ignored_slots[2u64] == 9i32
+    assert class_policy_to_data_string(cp) == "net.minecraft.world.inventory.ChestMenu/My, Chest (1),(-12,34)/1,2,0,1,2,3/1,(0,2,9)"
+
+    // Malformed policy strings rejected.
+    assert class_policy_from_data_string("").is_none()
+    assert class_policy_from_data_string("no_slash,()/0,2,2,2,2,0/0,()").is_none()
+    assert class_policy_from_data_string("a.B/,()/0,3,2,2,2,0/0,()").is_none()
+    assert class_policy_from_data_string("a.B/,()/0,2,2,2,2,5/0,()").is_none()
+    assert class_policy_from_data_string("a.B/,()/0,2,2,2,2,0/0,(1,)").is_none()
+    assert class_policy_from_data_string("a.B/,(1)/0,2,2,2,2,0/0,()").is_none()
+
+    // ServerClassPolicy codec + legacy upgrade.
+    let .Some(sp) = server_policy_from_data_string("net.minecraft.class_1733,0,1,0") else { assert false; return }
+    assert sp.class_name == CLS_SHULKER_BOX_MENU && !sp.sort_enabled && sp.stack_fill_enabled && !sp.transfer_enabled
+    assert server_policy_to_data_string(sp) == "net.minecraft.world.inventory.ShulkerBoxMenu,0,1,0"
+    assert server_policy_from_data_string("a.B,2,0,1").is_none()
+
+    // All 21 legacy upgrades resolve away from `class_*`.
+    let legacy: [str; 21] = [
+        "net.minecraft.class_1661", "net.minecraft.class_1704", "net.minecraft.class_1706",
+        "net.minecraft.class_1707", "net.minecraft.class_1708", "net.minecraft.class_1715",
+        "net.minecraft.class_1716", "net.minecraft.class_1718", "net.minecraft.class_1722",
+        "net.minecraft.class_1724", "net.minecraft.class_1726", "net.minecraft.class_1730",
+        "net.minecraft.class_1733", "net.minecraft.class_2621", "net.minecraft.class_3705",
+        "net.minecraft.class_3706", "net.minecraft.class_3803", "net.minecraft.class_3858",
+        "net.minecraft.class_3910", "net.minecraft.class_3971", "net.minecraft.class_4862",
+    ]
+    i = 0u64
+    while i < 21u64 {
+        assert !upgrade_legacy_class_name(legacy[i]).contains("class_")
+        i += 1u64
+    }
+
+    // Resolution: title-specific > untitled > ancestor (BarrelBlockEntity -> RandomizableContainerBlockEntity).
+    upsert_class_policy(mut defs, move cp)
+    let no_anc: [str; 0] = []
+    let .Some(i_titled) = resolve_class_policy(defs.view_of(), CLS_CHEST_MENU, no_anc, "My, Chest (1)") else { assert false; return }
+    assert defs[i_titled].inv_title.is_some()
+    let .Some(i_plain) = resolve_class_policy(defs.view_of(), CLS_CHEST_MENU, no_anc, "Chest") else { assert false; return }
+    assert defs[i_plain].inv_title.is_none()
+    let .Some(i_barrel) = resolve_class_policy(defs.view_of(), "net.minecraft.world.level.block.entity.BarrelBlockEntity", no_anc, "Barrel") else { assert false; return }
+    assert defs[i_barrel].class_name == CLS_RANDOMIZABLE_BE
+}
+
+test "config_validation_identifiers_and_keybind_codecs" {
+    let c: Config = config_default()
+    c.interaction_interval = -50i32
+    c.auto_op_delay_player = 999i32
+    c.sound_interval = 0i32
+    c.sound_pitch_min = 1.8f32
+    c.sound_pitch_max = 1.2f32
+    c.sound_volume = 0.0f32 / 0.0f32
+    c.interaction_sound = "BAD SOUND!!".clone()
+    c.first_button_op = .Transfer
+    c.second_button_op = .Transfer
+    c.third_button_op = .Sort
+    c.fourth_button_op = .Transfer
+    config_validate(mut c)
+
+    assert c.interaction_interval == INTERACTION_INTERVAL_MIN
+    assert c.auto_op_delay_player == AUTO_OP_DELAY_MAX
+    assert c.sound_interval == SOUND_INTERVAL_MIN
+    assert c.sound_pitch_min <= c.sound_pitch_max && c.sound_pitch_max == 1.2f32
+    assert c.sound_volume == SOUND_VOLUME_DEFAULT
+    assert c.interaction_sound == INTERACTION_SOUND_DEFAULT
+    assert button_ops_are_unique(c.first_button_op, c.second_button_op, c.third_button_op, c.fourth_button_op)
+
+    assert is_valid_identifier("minecraft:block.note_block.xylophone")
+    assert is_valid_identifier("enchantable/weapon")
+    assert !is_valid_identifier("")
+    assert !is_valid_identifier(":stone")
+    assert !is_valid_identifier("minecraft:")
+    assert !is_valid_identifier("a:b:c")
+    assert !is_valid_identifier("Minecraft:Stone")
+
+    assert keybind_from_cfg_str(keybind_to_cfg_str(keybind_mouse(MOUSE_MIDDLE)), keybind_unbound()) == keybind_mouse(MOUSE_MIDDLE)
+    assert keybind_from_cfg_str(keybind_to_cfg_str(keybind_key(marrow.KEY_R)), keybind_unbound()) == keybind_key(marrow.KEY_R)
+    assert keybind_display_name(keybind_mouse(MOUSE_MIDDLE)) == "Middle Button"
+    assert keybind_display_name(keybind_key(marrow.KEY_R)) == "R"
+    assert keybind_display_name(keybind_unbound()) == "Not Bound"
+}
+
+test "button_layout_and_editor_state_with_reordered_ops" {
+    let cfg: Config = config_default()
+    let scratch: EngineScratch = engine_scratch_new()
+    let scr: ScreenSnapshot = ScreenSnapshot {
+        screen_gen: 1u64
+        container_id: 3i32
+        state_id: 1i32
+        menu_type_hash: std.hash.xxh64("minecraft:generic_9x3", 0u64)
+        screen_w: 640i32
+        screen_h: 360i32
+        left_pos: 232i32
+        top_pos: 97i32
+        image_w: 176i32
+        image_h: 166i32
+        hovered_slot: -1i32
+        flags: 0u32
+        has_carried: false
+    }
+    let ident: ScreenIdentity = ScreenIdentity {
+        screen_class: "net.minecraft.client.gui.screens.inventory.ContainerScreen".clone()
+        container_class: CLS_CHEST_MENU.clone()
+        container_title: "Chest".clone()
+        player_title: "Inventory".clone()
+    }
+    let slots: Vec<SlotSnapshot> = cu_make_chest_slots(scr.left_pos, scr.top_pos)
+    let no_anc: [str; 0] = []
+
+    // Default policy: Inventory has stackFill=KEYBIND (hidden), so BOTH container & player show 3 visible buttons (Sort, Restock, Transfer)!
+    let lay: ButtonLayout = compute_button_layout(scr, ident, no_anc, slots.view_of(), cfg, .Closed, mut scratch)
+    assert lay.container.len() == 4u64 && lay.player.len() == 4u64
+    let vc: u32 = 0u32
+    let i: u64 = 0u64
+    while i < lay.container.len() { if lay.container[i].visible { vc += 1u32 }; i += 1u64 }
+    assert vc == 3u32
+    // Right-edge anchor: left_pos(232) + image_w(176) + (-4) = 404; top_pos(97) + 18 = 115.
+    assert lay.container[0u64].x == 404i32 && lay.container[0u64].y == 115i32
+
+    // Standalone InventoryScreen: zero container buttons, only Sort visible on player side.
+    let inv_scr: ScreenSnapshot = scr
+    inv_scr.flags = SCREEN_F_INVENTORY_SCREEN
+    let inv_lay: ButtonLayout = compute_button_layout(inv_scr, ident, no_anc, slots.view_of(), cfg, .Closed, mut scratch)
+    assert inv_lay.container.is_empty()
+    let vp: u32 = 0u32
+    i = 0u64
+    while i < inv_lay.player.len() { if inv_lay.player[i].visible { vp += 1u32 }; i += 1u64 }
+    assert vp == 1u32
+
+    // Reorder button ops, open EditorScreen, nudge, drag, RMB, Shift+RMB, toggle ignored slot, save!
+    cfg.first_button_op = .Transfer
+    cfg.second_button_op = .Sort
+    cfg.third_button_op = .MatchTransfer
+    cfg.fourth_button_op = .StackFill
+    let ed: EditorState = editor_state_new()
+    assert editor_open_group(mut ed, false, scr, ident, no_anc, slots.view_of(), cfg, mut scratch)
+    assert ed.buttons.len() == 4u64 && ed.buttons[0u64].op == .Transfer
+
+    // Arrow nudge (1px and Shift 6px).
+    let start_off: Vec2i = ed.buttons[0u64].offset
+    assert editor_handle_key(mut ed, scr, marrow.KEY_RIGHT, false)
+    assert editor_handle_key(mut ed, scr, marrow.KEY_DOWN, true)
+    assert ed.buttons[0u64].offset == vec2i(start_off.x + 1i32, start_off.y + 6i32)
+
+    // RMB on Transfer (index 0) hides it; Shift+RMB on Sort (index 1) disables Sort op.
+    assert editor_handle_canvas_click(mut ed, scr, slots.view_of(), ed.buttons[0u64].x + 2i32, ed.buttons[0u64].y + 2i32, MOUSE_RIGHT, false)
+    assert !ed.buttons[0u64].active && ed.buttons[0u64].operation_allowed
+    assert editor_handle_canvas_click(mut ed, scr, slots.view_of(), ed.buttons[1u64].x + 2i32, ed.buttons[1u64].y + 2i32, MOUSE_RIGHT, true)
+    assert !ed.buttons[1u64].operation_allowed
+
+    // Drag button 0 by +10, +4.
+    let bx: i32 = ed.buttons[0u64].x
+    let by: i32 = ed.buttons[0u64].y
+    assert editor_handle_canvas_click(mut ed, scr, slots.view_of(), bx + 6i32, by + 6i32, MOUSE_LEFT, false)
+    assert editor_handle_drag(mut ed, scr, bx + 16i32, by + 10i32)
+    editor_handle_release(mut ed)
+    assert ed.buttons[0u64].x == bx + 10i32 && ed.buttons[0u64].y == by + 4i32
+
+    // Click slot 5 to ignore it.
+    let hscr: ScreenSnapshot = scr
+    hscr.hovered_slot = 5i32
+    assert editor_handle_canvas_click(mut ed, hscr, slots.view_of(), 200i32, 120i32, MOUSE_LEFT, false)
+    assert sorted_i32_contains(ed.ignored_slots.view_of(), 5i32)
+
+    // Save: verify policies mapped by Operation (not scrambled by reordered buttons!).
+    editor_save_to_config(ed, mut cfg)
+    let .Some(pi) = find_class_policy_by_key(cfg.class_policies.view_of(), CLS_CHEST_MENU) else { assert false; return }
+    assert cfg.class_policies[pi].transfer_policy == .Keybind
+    assert cfg.class_policies[pi].sort_policy == .None
+    assert cfg.class_policies[pi].match_transfer_policy == .KeybindButton
+    assert cfg.class_policies[pi].stack_fill_policy == .KeybindButton
+    assert class_policy_ignores_slot(cfg.class_policies[pi], 5i32)
+}
+
+test "simhost_lifecycle_commands_net_data_and_all_7_config_tabs" {
+    assert parse_client_command("clientsort") == .OpenConfig
+    assert parse_client_command("  ClientSort config ") == .OpenConfig
+    assert parse_client_command("clientsort reload") == .PassThrough
+    assert parse_client_command("clientsort2") == .PassThrough
+    assert parse_server_command("clientsort reload") == .Reload
+    assert parse_server_command("clientsort bogus") == .Unknown
+    assert parse_server_command("give @p stone") == .Ignore
+
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    let reg_items: [str; 3] = ["minecraft:air", "minecraft:stone", "minecraft:diamond_sword"]
+    marrow.sim_set_registry_ids(s, std.hash.xxh64("minecraft:item", 0u64), reg_items)
+    let sword_h: u64 = std.hash.xxh64("minecraft:diamond_sword", 0u64)
+    marrow.sim_add_tag(s, std.hash.xxh64("minecraft:enchantable/weapon", 0u64), resource.key_from_bits(sword_h))
+    let _ = marrow.sim_add_player(s, 7u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+
+    provide { marrow.SimHost(s) } {
+        on_init()
+        assert marrow.Save.cfg_get("interactionInterval", "") == "10"
+        assert marrow.Save.cfg_get("sortOrder", "") == "creative"
+        assert marrow.Save.cfg_get("key.sort", "") == "mouse:2"
+        assert marrow.Save.cfg_get("server.validateStackSizeThreshold", "") == "32"
+
+        // Verify RawIdCache and Data.tag_has.
+        let rc: RawIdCache = raw_id_cache_new()
+        assert raw_id_cache_refresh(mut rc)
+        assert raw_id_lookup(rc, std.hash.xxh64("minecraft:air", 0u64)) == 0i32
+        assert raw_id_lookup(rc, std.hash.xxh64("minecraft:stone", 0u64)) == 1i32
+        assert raw_id_lookup(rc, sword_h) == 2i32
+        let ov: OverrideCache = override_cache_new()
+        override_cache_rebuild(mut ov, config_default())
+        assert item_in_type_match_tags(ov, sword_h)
+        assert !item_in_type_match_tags(ov, std.hash.xxh64("minecraft:stone", 0u64))
+
+        // Client command `/clientsort reload` passes through; server enforces perm_level >= 2.
+        marrow.sim_set_event_cancelled(s, false)
+        marrow.sim_set_command_text(s, "clientsort reload")
+        on_client_command()
+        assert !marrow.sim_event_cancelled(s)
+
+        marrow.Save.cfg_set("server.validateStackSizeThreshold", "64")
+        let ev: marrow.EventContext = marrow.event_context_empty()
+        ev.player_id = 7u32
+        ev.flags = 1u32 // moderator (< 2): denied!
+        marrow.sim_set_event_context(s, ev)
+        marrow.sim_set_event_cancelled(s, false)
+        on_command_exec()
+        assert marrow.sim_event_cancelled(s)
+
+        ev.flags = 2u32 // gamemaster: allowed!
+        marrow.sim_set_event_context(s, ev)
+        marrow.sim_set_event_cancelled(s, false)
+        on_command_exec()
+        assert marrow.sim_event_cancelled(s)
+
+        // Deferred `/clientsort` open while ChatScreen is open.
+        marrow.sim_set_gui_screen(s, true, 0u32)
+        marrow.sim_set_command_text(s, "clientsort")
+        marrow.sim_set_event_cancelled(s, false)
+        on_client_command()
+        assert marrow.sim_event_cancelled(s)
+        on_client_tick()
+        assert marrow.Ui.gui_screen_id() == 0u32
+        marrow.sim_set_gui_screen(s, false, 0u32)
+        on_client_tick()
+        assert marrow.Ui.gui_screen_open() && marrow.Ui.gui_screen_id() == CONFIG_SCREEN_ID.to_u32()
+
+        // Render all 7 tabs at BOTH 640x360 (720p @ 2x) and 1146x480 (1440p @ 3x).
+        let sizes: [(i32, i32); 2] = [(640i32, 360i32), (1146i32, 480i32)]
+        let si: u64 = 0u64
+        while si < 2u64 {
+            let (vw, vh) = sizes[si]
+            cu_set_viewport(s, vw, vh)
+            let tab: u32 = 0u32
+            while tab < CONFIG_TAB_COUNT {
+                marrow.sim_advance_frame(s)
+                marrow.sim_click(s, "clientsort.cfg.tab.$tab")
+                on_hud_2d()
+                marrow.sim_advance_frame(s)
+                on_hud_2d()
+                std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+                    assert cu_has_node(st, UI_CFG_PANEL)
+                    assert cu_has_node(st, UI_CFG_DONE)
+                    cu_assert_sharp_surfaces(st)
+                })
+                tab += 1u32
+            }
+            si += 1u64
+        }
+
+        // Toggle dark mode on Buttons tab and save via Done.
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, "clientsort.cfg.tab.5")
+        on_hud_2d()
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, "clientsort.cfg.b.dark")
+        on_hud_2d()
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, UI_CFG_DONE)
+        on_hud_2d()
+        assert !marrow.Ui.gui_screen_open()
+        assert marrow.Save.cfg_get("darkModeButtons", "") == "true"
+
+        // Reopen, test two-step Escape (focus -> blur -> close) and keybind capture.
+        marrow.sim_set_command_text(s, "clientsort")
+        on_client_command()
+        assert marrow.Ui.gui_screen_open()
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            sl[0u64].cfg_screen.capturing_key = 0i32
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        }
+        marrow.sim_advance_frame(s)
+        marrow.sim_tap_key(s, marrow.KEY_O)
+        on_input()
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            assert sl[0u64].cfg_screen.capturing_key == -1i32
+            assert sl[0u64].cfg_screen.draft.keybinds.edit == keybind_key(marrow.KEY_O)
+            sl[0u64].cfg_screen.text_focused = true
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        }
+        marrow.sim_advance_frame(s)
+        marrow.sim_tap_key(s, marrow.KEY_ESCAPE)
+        on_input()
+        // Still open after first Escape (blurred text box).
+        assert marrow.Ui.gui_screen_open()
+        marrow.sim_advance_frame(s)
+        marrow.sim_tap_key(s, marrow.KEY_ESCAPE)
+        on_input()
+        assert !marrow.Ui.gui_screen_open()
+        assert marrow.Save.cfg_get("key.edit", "") == "key:79"
+
+        // Test EditorScreen render + Copy Policy Key clipboard + HUD exclusion rects.
+        cu_set_viewport(s, 640i32, 360i32)
+        marrow.sim_advance_frame(s)
+        let cfg: Config = config_default()
+        let lbl: Labels = labels_default()
+        let scratch: EngineScratch = engine_scratch_new()
+        let scr: ScreenSnapshot = ScreenSnapshot {
+            screen_gen: 1u64, container_id: 3i32, state_id: 1i32, menu_type_hash: 0u64,
+            screen_w: 640i32, screen_h: 360i32, left_pos: 232i32, top_pos: 97i32,
+            image_w: 176i32, image_h: 166i32, hovered_slot: -1i32, flags: 0u32, has_carried: false,
+        }
+        let ident: ScreenIdentity = ScreenIdentity {
+            screen_class: "ContainerScreen".clone(), container_class: CLS_CHEST_MENU.clone(),
+            container_title: "Chest".clone(), player_title: "Inventory".clone(),
+        }
+        let slots: Vec<SlotSnapshot> = cu_make_chest_slots(scr.left_pos, scr.top_pos)
+        let no_anc: [str; 0] = []
+        let lay: ButtonLayout = compute_button_layout(scr, ident, no_anc, slots.view_of(), cfg, .Closed, mut scratch)
+        let _ = render_trigger_buttons(lay, cfg, lbl)
+        let excls: [marrow.Rect; 8] = [marrow.rect(0.0f32, 0.0f32, 0.0f32, 0.0f32); 8]
+        assert marrow.Ui.exclusions(mut excls) >= 2u32
+
+        let ed: EditorState = editor_state_new()
+        assert editor_open_group(mut ed, false, scr, ident, no_anc, slots.view_of(), cfg, mut scratch)
+        marrow.sim_advance_frame(s)
+        marrow.sim_click(s, "clientsort.ed.copy_key")
+        let _ = render_editor_overlay(mut ed, scr, ident, slots.view_of(), mut cfg, lbl)
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.clipboard == CLS_CHEST_MENU
+            cu_assert_sharp_surfaces(st)
+        })
+
+        // NetC2s / NetS2c fail-closed smoke test.
+        let hc: [u8; 4] = encode_hello_c2s(NET_PROTOCOL_VERSION)
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_HELLO_C2S), 7u32, hc)
+        let bad: [u8; 2] = [0xFFu8, 0xFFu8]
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_SORT_C2S), 7u32, bad)
+        let .Some(ok_col) = encode_collect_c2s(1i32, [0i32], "c1") else { assert false; return }
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_COLLECT_C2S), 7u32, ok_col.view_of())
+        on_net_c2s()
+
+        // Remaining hooks + selector/debug/overlay + creative/server-mapping + MenuWrite dispatch.
+        let hs_pkt: [u8; 5] = encode_hello_s2c(HelloS2c { version: NET_PROTOCOL_VERSION, accel_ready: false })
+        marrow.sim_push_packet(s, marrow.channel_hash(CH_HELLO_S2C), 0u32, hs_pkt)
+        on_net_s2c()
+        on_player_join()
+        on_server_tick()
+        on_config_reload()
+        on_player_leave()
+
+        marrow.sim_advance_frame(s)
+        editor_open_selector(mut ed, .Closed)
+        let _ = render_selector_overlay(mut ed, lay, mut cfg, lbl, 640i32, 360i32)
+        render_debug_overlay(scr, slots.view_of(), cfg, false)
+        let omsg: OverlayMessage = overlay_message_new()
+        overlay_message_set(mut omsg, "Server error", 10u32)
+        render_overlay_message(omsg, lbl, 640i32, 360i32)
+
+        let empty_arena: [u8; 0] = []
+        let _ = plan_creative_sort(scr, slots.view_of(), 27u64, .RawId, cfg, empty_arena, mut scratch)
+        let mlen: u64 = build_server_sort_mapping(scr, slots.view_of(), 0u64, .RawId, cfg, empty_arena, mut scratch)
+        assert mlen == 54u64
+
+        let no_menu_click: [ClickAction; 1] = [ClickAction { slot: 0i32, button: 0i32, kind: marrow.MENU_CLICK_PICKUP, play_sound: false }]
+        assert dispatch_slot_clicks(99i32, no_menu_click, 1u64) == 0u64
+
+        // Pillar A on_screen_mouse smoke test (no menu open -> no-op, no cancel).
+        let sm_ev: marrow.ScreenMouseEvent = marrow.screen_mouse_event_empty()
+        sm_ev.button = MOUSE_MIDDLE
+        marrow.sim_set_screen_mouse_event(s, .Some(sm_ev))
+        marrow.sim_set_event_cancelled(s, false)
+        on_screen_mouse()
+        assert !marrow.sim_event_cancelled(s)
+        marrow.sim_set_screen_mouse_event(s, .None)
+
+        // World load clears transient UI (no ghost screens).
+        on_world_load()
+        on_shutdown()
+    }
+}

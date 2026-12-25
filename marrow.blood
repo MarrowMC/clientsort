@@ -1,0 +1,31 @@
+// Unofficial Marrow port of TerminalMC/ClientSort (Apache-2.0).
+// Not made by, endorsed by, or affiliated with the upstream authors.
+Mod {
+    id: "clientsort"
+    name: "ClientSort (Unofficial Marrow Port)"
+    version: "0.0.1"
+    side: .Both
+    sdk: "^0.3.6"
+    mc: ["26.4.1"]
+    license: "Apache-2.0"
+    authors: ["MarrowMC (unofficial port; original by TerminalMC / NotRyken)"]
+    caps: [.WorldRead, .Input, .Hud, .MenuWrite, .Assets, .Net, .Save]
+    hooks: [
+        .Init,
+        .Shutdown,
+        .ClientTick,
+        .ServerTick,
+        .Hud2d,
+        .Input,
+        .PlayerJoin,
+        .PlayerLeave,
+        .NetC2s,
+        .NetS2c,
+        .WorldLoad,
+        .ConfigReload,
+        .CommandExec,
+        .ClientCommand,
+        .ScreenMouse
+    ]
+    deps: []
+}
