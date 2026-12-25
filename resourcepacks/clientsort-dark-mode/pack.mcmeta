@@ -3,5 +3,9 @@
     "description": "Dark-mode trigger buttons",
     "min_format": 84,
     "max_format": 999
+  },
+  "marrow": {
+    "title": "ClientSort: Dark Mode",
+    "activation": "optional"
   }
 }

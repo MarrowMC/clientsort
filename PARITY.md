@@ -5,8 +5,8 @@
 - **Upstream:** `https://github.com/TerminalMC/ClientSort`
 - **Pinned Branch / Tag / Commit:** `mc26.4` / `v3.106.0+26.4.1-fabric` (`v3.106.0+26.4.1-neoforge`) / `e29dbdf2319abddcad4b84c3e2f8138d89cc16ea`
 - **Upstream License:** `Apache-2.0` (with nested `Apache-2.0` Mouse Wheelie and `MIT` Inventory Management notices preserved in `assets/clientsort/license/` and `THIRD_PARTY_NOTICES.md`)
-- **Target Minecraft / Marrow Snapshot:** `26.4.1` / `marrow 0.3.7` (`47465913`, `SDK_SCHEMA_HASH = 0x820F30BED43AFD52`, staged for `v0.3.8`)
-- **Status:** `SHIPPED` (`v0.0.1` - 51/51 `done`, 0 pending, 0 gaps remaining; 17/17 `marrow test`).
+- **Target Minecraft / Marrow Snapshot:** `26.4.1` / `marrow 0.3.8` (`8fa168a6`, `SDK_SCHEMA_HASH = 0x945960E9E3034B77`, staged for `v0.3.9`)
+- **Status:** `SHIPPED` (`v0.0.2` - 51/51 `done`, 0 pending, 0 deferred items, 0 gaps remaining; 17/17 `marrow test`).
 
 ## Upstream Surface Counts
 
@@ -26,13 +26,13 @@
 | Default client / server policies | 11 / 4 | Plus 1 default `screenClassBlacklist` and 21 legacy `class_*` upgrade mappings |
 | Network payloads | 8 (+2) | 4 C2S + 4 S2C upstream payloads, plus `hello_c2s`/`hello_s2c` capability handshake |
 | Textures / sprites | 44 | `icon.png` (512x512), 21 light 13x13 sprites, 21 dark 13x13 sprites, `pack.png` (13x13) |
-| Built-in optional resource packs | 1 | `clientsort-dark-mode` (preserved verbatim; active via `darkModeButtons`, see deferred `GAP-CS-9.1` note below) |
+| Built-in optional resource packs | 1 | `clientsort-dark-mode` (`ClientSort: Dark Mode`, optional in `Options -> Resource Packs`, plus `darkModeButtons` toggle) |
 | Bundled `.ogg` sounds / fonts | 0 / 0 | Uses vanilla/registered `SoundEvent` (default `minecraft:block.note_block.xylophone`) |
 | Language files | 3 | `en_us.json` (209 keys), `ru_ru.json` (212 keys), `zh_cn.json` (210 keys); 631 `MLOC2` entries (includes 3 lowercase `TBL_KEYBIND` aliases per locale) |
 
 ## Detailed Parity Matrix
 
-Status values: `done` (implemented and verified on `47465913`).
+Status values: `done` (implemented and verified on `8fa168a6`).
 
 ### 1. Core Inventory Operations & Operators
 
@@ -93,7 +93,7 @@ Status values: `done` (implemented and verified on `47465913`).
 | `CFG-01` | All 31 client options + 6 keybinds + `darkModeButtons` persisted in `config/clientsort.bcfg` | `Config` | `done` | Verified live across save/quit/relaunch; `showDebugInfo` intentionally non-persistent |
 | `CFG-02` | All 6 server options persisted under `server.*` in `config/clientsort.bcfg` | `ServerConfig` | `done` | Verified live on MC `26.4.1` |
 | `CFG-03` | `ClassPolicy` & `ServerClassPolicy` data-string codecs, 11/4 defaults, 21 legacy `class_*` upgrades, `PolicyManager` | `ClassPolicy`, `ServerClassPolicy`, `PolicyManager` | `done` | Verified in `config_ui_tests.blood`, live `Policies` tab, and `EditorScreen` persistence |
-| `AUD-01` | Client-side interaction sounds (sort/other toggle, `SoundEvent` ID, interval, pitch ramp, volume, overlap) | `SoundManager` | `done` | Wired live via `Ui.play_client_sound` on `SOUND_SOURCE_MASTER`; `allowSoundOverlap = false` uses `120 ms` minimum spacing (see note below) |
+| `AUD-01` | Client-side interaction sounds (sort/other toggle, `SoundEvent` ID, interval, pitch ramp, volume, overlap) | `SoundManager` | `done` | Wired live on `SOUND_SOURCE_MASTER`: `Ui.play_client_sound` when `allowSoundOverlap = true`, and `Ui.play_client_sound_voice` (`SOUND_VOICE_ID`, `SOUND_UI_2D`) per-voice stop/replace when `false` |
 
 ### 5. Networking, Assets, Localization & Security
 
@@ -102,16 +102,15 @@ Status values: `done` (implemented and verified on `47465913`).
 | `NET-01` | 4 C2S + 4 S2C binary codecs + `hello_c2s`/`hello_s2c` handshake | `network/payload/*` | `done` | Strict bounded VarInt/UTF-8/Bool, zero trailing bytes; live `accel_ready: true` handshake verified |
 | `NET-02` | Server-side `CollectHandler`, `SortHandler`, `StackFillHandler`, `TransferHandler` + `SchemaValidator` + auto-blacklist | `network/handler/*` | `done` | `server_menu.blood` wired to `WorldRead.player_menu_*` and `WorldWrite.player_menu_permute`/`player_menu_move` |
 | `NET-03` | Client-side `*ResultHandler` (20-tick collect timeout, `useClientFallback`, error overlay) | `client/network/handler/*` | `done` | `ClientNetState` + `deferred_sort` (`state_id` sync) + `deferred_fallback` wired live |
-| `RES-01` | 21 light + 21 dark 13x13 widget sprites + `icon.png` + 4 nested license files | `assets/clientsort/**` | `done` | 50 assets packed in `.clot` and `clientsort-assets-*.zip`; light & dark sprites verified live |
-| `RES-02` | Dark-mode button sprites (`clientsort-dark-mode`) | `resourcepacks/clientsort-dark-mode` | `done` | Preserved verbatim in `resourcepacks/clientsort-dark-mode/` and active live via `darkModeButtons` (`widget_dark/`); optional `PackRepository` registration (`GAP-CS-9.1`) deferred, see below |
+| `RES-01` | 21 light + 21 dark 13x13 widget sprites + `icon.png` + 4 nested license files | `assets/clientsort/**` | `done` | 50 base assets + 23 built-in pack files = 73 assets packed in `.clot` and `clientsort-assets-*.zip` |
+| `RES-02` | Built-in optional `clientsort-dark-mode` resource pack in `PackRepository` | `resourcepacks/clientsort-dark-mode` | `done` | Registered as optional `ClientSort: Dark Mode` (`clientsort:clientsort-dark-mode`, 23 files under `marrow_packs/clientsort/clientsort-dark-mode/`); live enable/disable reloads both inline chest buttons and `ConfigScreen` `Ui.sprite` preview with `darkModeButtons = false` (`GAP-CS-9.1` closed) |
 | `LOC-01` | `en_us.json` (209), `ru_ru.json` (212), `zh_cn.json` (210) | `assets/clientsort/lang/*` | `done` | 631 `MLOC2` entries packed (622 upstream + 9 lowercase `TBL_KEYBIND` aliases) |
 | `SEC-01` | Zero-dupe, zero-void, `eq_id`/`meta_id` conservation, locked/result-slot immutability | All operators | `done` | 10,000-step client + 2,000-step server randomized tests + live `server.player.open_menu` & `/data get` SNBT conservation pass |
 | `SEC-02` | Spoofed `NetC2s` hardening (bounds before policy, disjoint `src`/`dst`, bijection, alive, non-negative `container_id`, rate limit) | `PayloadHandler`, `SchemaValidator` | `done` | Fixes upstream pre-validation OOB and overlapping `src`/`dst` gaps; rejects `-1` wildcard `container_id` |
 | `SEC-03` | No ghost screens, two-step `Escape`, no backdrop click-through, no `PauseScreen` leak | `lib.blood`, `config_screen.blood` | `done` | Verified live at `1280x720` and `3440x1440` and across relaunch |
-| `E2E-01` | Full live gameplay E2E (all 8 containers at 720p & 1440p, audio `volumedetect`, `.webm` demo, relaunch) | Playbook Phase 6 | `done` | `01_config_screen_720p` (183/183), `02_config_screen_1440p` (271/271), `03_live_container_720p` (684/684, `relaunch=true`), `04_audio_demo_720p` (444/444, isolated WAV `max_volume -11.3 dB`, `mean_volume -39.3 dB`) |
+| `E2E-01` | Full live gameplay E2E (all 8 containers at 720p & 1440p, audio `volumedetect`, `.webm` demo, relaunch) | Playbook Phase 6 | `done` | `01_config_screen_720p` (183/183), `02_config_screen_1440p` (271/271), `03_live_container_720p` (684/684, `relaunch=true`), `04_audio_demo_720p` (444/444, isolated WAV `max_volume -11.3 dB`, `mean_volume -39.3 dB`), `05_resourcepack_and_voice_720p` (348/348, live pack enable/disable reload), `06_sound_overlap_720p` (194/194, overlap ON `max -9.9 dB` / `mean -32.5 dB` vs OFF `max -14.3 dB` / `mean -33.8 dB`) |
 
-## Deferred Non-Blocking Notes & Standalone Compatibility
+## Standalone Compatibility
 
-- **Optional built-in resource pack (`GAP-CS-9.1`, deferred):** `resourcepacks/clientsort-dark-mode/` is kept verbatim in this repository, and all 21 dark-mode sprites are packed under `assets/clientsort/textures/gui/sprites/widget_dark/` and toggled live through `darkModeButtons` (`/clientsort` -> `Buttons`). Exposing `resourcepacks/<id>/` as an optional built-in `PackRepository` entry is deferred pending Marrow `ui48` `Ui.sprite` reload invalidation; it is not a gameplay blocker because `darkModeButtons` works directly in config.
-- **Per-voice sound stop (`allowSoundOverlap = false`):** `Ui.play_client_sound` in SDK `0.3.7` is fire-and-forget without a `SoundManager.stop` voice handle, so `allowSoundOverlap = false` enforces a `120 ms` minimum gap (`SOUND_NO_OVERLAP_MIN_MS`) between emitted cues.
+- **Closed `v0.0.1` deferred items:** Both `GAP-CS-9.1` (optional built-in `ClientSort: Dark Mode` resource pack in `Options -> Resource Packs` with live `Ui.sprite` reload invalidation, Marrow `#665`) and `allowSoundOverlap = false` per-voice stop/replace (`Ui.play_client_sound_voice`, Marrow `#753`) are resolved and verified live in `v0.0.2`.
 - **Standalone Marrow:** Upstream optional Fabric/NeoForge compat stubs (`ItemLocksCompat`, `LockedInSlotsCompat`, `StackTncCompat`, `ReloadWorkerMixin` for EMI, `WidgetContainerScreenMixin` for SuperMartijn642CoreLib) are intentionally omitted because Marrow is 100% standalone. External slot locking maps onto Marrow's `MENU_SLOT_FLAG_IGNORED`, and `JEI` overlap is prevented via `Ui.r#region(..., true)` HUD exclusion rects.

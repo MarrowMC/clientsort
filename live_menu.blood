@@ -737,7 +737,13 @@ pub fn live_trigger_creative_sort(
     ok
 }
 
-/// Emits one non-attenuated client-side UI `SoundCue` via `marrow.Ui.play_client_sound`.
+/// Non-attenuated 2D listener-relative flag for `Ui.play_client_sound_voice` (matches `wire.SOUND_UI_2D`).
+pub const CLIENT_VOICE_UI_2D: u16 = 1u16 << 3u16
+
+/// Emits one non-attenuated client-side UI `SoundCue`.
+/// When `cue.voice_id != 0` (`allowSoundOverlap = false`), calls `marrow.Ui.play_client_sound_voice`
+/// so the host stops and replaces the previous active cue on the same voice handle; otherwise
+/// plays an overlapping one-shot via `marrow.Ui.play_client_sound`.
 pub fn emit_sound_cue(cue: SoundCue) -> bool needs { marrow.Ui } {
     if cue.sound_hash == 0u64 || cue.volume <= 0.0f32 {
         return false
@@ -745,14 +751,27 @@ pub fn emit_sound_cue(cue: SoundCue) -> bool needs { marrow.Ui } {
     if !std.f32.is_finite(cue.volume) || !std.f32.is_finite(cue.pitch) || cue.pitch < 0.0f32 {
         return false
     }
-    marrow.Ui.play_client_sound(
-        cue.sound_hash,
-        marrow.SOUND_SOURCE_MASTER,
-        cue.volume,
-        cue.pitch,
-        true,
-        marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
-    )
+    let origin: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+    if cue.voice_id != 0u64 {
+        marrow.Ui.play_client_sound_voice(
+            cue.sound_hash,
+            cue.voice_id,
+            marrow.SOUND_SOURCE_MASTER,
+            cue.volume,
+            cue.pitch,
+            CLIENT_VOICE_UI_2D,
+            origin,
+        )
+    } else {
+        marrow.Ui.play_client_sound(
+            cue.sound_hash,
+            marrow.SOUND_SOURCE_MASTER,
+            cue.volume,
+            cue.pitch,
+            true,
+            origin,
+        )
+    }
 }
 
 /// Splits `\n`-separated UTF-8 text into `out` (skipping empty lines, capped at `max_lines`).

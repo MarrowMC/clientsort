@@ -2,6 +2,32 @@
 
 All notable changes to this unofficial Marrow port of ClientSort are recorded here.
 
+## 2026-12-26 v0.0.2
+
+### Highlights
+
+- **Built-In Dark Mode Resource Pack**: Enable **ClientSort: Dark Mode** directly from `Options -> Resource Packs` (listed under `Available` by default, optional). Both inline container buttons and the `/clientsort` -> `Buttons` preview reload to dark-mode sprites immediately while `Dark Mode Buttons` stays `OFF`, and revert cleanly to light sprites when you disable the pack. ([#2](https://github.com/MarrowMC/clientsort/pull/2))
+- **True Non-Overlapping Sort Sounds**: Turn `Allow Overlap` off in `/clientsort` -> `Sounds` to stop and replace the previous interaction sound on every new note instead of dropping notes inside a `120 ms` cooldown. Rapid client-side sorts stay crisp at full cadence without stacking xylophone tails. ([#2](https://github.com/MarrowMC/clientsort/pull/2))
+
+### UI & Resource Packs
+
+#### Improvements
+
+- Added the `"marrow"` metadata block (`"title": "ClientSort: Dark Mode"`, `"activation": "optional"`) to `resourcepacks/clientsort-dark-mode/pack.mcmeta`, packing all 23 built-in pack files under `marrow_packs/clientsort/clientsort-dark-mode/` (73 total assets) and closing `GAP-CS-9.1` with live `Ui.sprite` reload invalidation on enable and disable. ([#2](https://github.com/MarrowMC/clientsort/pull/2))
+- Bumped `marrow.blood` to `version: "0.0.2"` and `sdk: "^0.3.8"` (requires Marrow `v0.3.9+` / `8fa168a6+`, `SDK_SCHEMA_HASH = 0x945960E9E3034B77`). ([#2](https://github.com/MarrowMC/clientsort/pull/2))
+
+### Audio
+
+#### Improvements
+
+- Updated `emit_sound_cue` in `live_menu.blood` to call `Ui.play_client_sound_voice` with `SOUND_VOICE_ID` and `CLIENT_VOICE_UI_2D` (`wire.SOUND_UI_2D`) on `SOUND_SOURCE_MASTER` when `allowSoundOverlap` is `false`, while keeping `Ui.play_client_sound` for overlapping one-shots when `allowSoundOverlap` is `true`. ([#2](https://github.com/MarrowMC/clientsort/pull/2))
+
+#### Bug fixes
+
+- Removed the `SOUND_NO_OVERLAP_MIN_MS` (`120 ms`) spacing approximation and `LiveState.last_sound_ms` from `lib.blood`, matching upstream `SoundManager` stop-before-play behavior on rapid sorts. ([#2](https://github.com/MarrowMC/clientsort/pull/2))
+
+**Full Changelog**: https://github.com/MarrowMC/clientsort/compare/v0.0.1...v0.0.2
+
 ## 2026-12-25 v0.0.1
 
 ### Highlights
